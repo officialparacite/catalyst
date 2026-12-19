@@ -1,0 +1,12 @@
+[submodule "herdr-ram"]
+	path = herdr-ram
+	url = https://github.com/officialparacite/herdr-ram.git
+	branch = private
+[submodule "rift"]
+	path = rift
+	url = https://github.com/officialparacite/rift.git
+	branch = main
+[submodule "comet"]
+	path = comet
+	url = https://github.com/officialparacite/comet.git
+	branch = main

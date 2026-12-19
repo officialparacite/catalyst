@@ -1,0 +1,53 @@
+/usr/bin/sudo /usr/bin/sh -c '
+set -e
+cd /
+PATH=/usr/bin
+LC_ALL=C
+export LC_ALL
+umask 022
+cg=$(/usr/bin/cat /proc/self/cgroup)
+case $cg in "" | *"/user@"*) echo "comet: this shell runs under your user manager (a terminal your desktop started), whose processes could freeze or kill the root part: run it over ssh -t (Terminal.app on the Mac) or at a text console" >&2; exit 1 ;; esac
+lib=/usr/local/libexec/comet units=/etc/systemd/system conf=/etc/tmpfiles.d/comet.conf run=/run/comet
+kinds="events close readdir stat"
+at=starting finished=""
+end() {
+  s=$?
+  trap "" INT TERM HUP QUIT
+  if [ -n "$finished" ]; then
+    echo "comet: the watcher is removed (bpftrace stays: /usr/bin/sudo /usr/bin/pacman -R bpftrace removes it)"
+  else
+    echo "comet: FAILED at $at (exit $s): run it again" >&2
+  fi
+  exit "$s"
+}
+trap end EXIT
+trap "exit 1" INT TERM HUP QUIT
+if [ -f "$units/comet-watch@.path" ]; then
+  at="disabling the path units"
+  for k in $kinds; do /usr/bin/systemctl disable --quiet "comet-watch@$k.path"; done
+fi
+at="stopping the path units, then the watchers"
+for u in path service; do
+  for k in $kinds; do
+    a=$(/usr/bin/systemctl show -p ActiveState --value "comet-watch@$k.$u")
+    case $a in "" | inactive | failed) ;; *) /usr/bin/systemctl stop "comet-watch@$k.$u" ;; esac
+  done
+done
+for u in path service; do
+  for k in $kinds; do
+    a=$(/usr/bin/systemctl show -p ActiveState --value "comet-watch@$k.$u")
+    case $a in "" | inactive | failed) ;; *) echo "comet: comet-watch@$k.$u is still $a" >&2; exit 1 ;; esac
+  done
+done
+at="removing the units"
+for k in $kinds; do /usr/bin/rm -f "$units/paths.target.wants/comet-watch@$k.path"; done
+/usr/bin/rm -f "$units/comet-watch@.path" "$units/comet-watch@.service"
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reset-failed "comet-watch@*" > /dev/null 2>&1 || :
+at="removing $conf and $run"
+/usr/bin/rm -f "$conf"
+/usr/bin/rm -rf "$run"
+at="removing $lib"
+/usr/bin/rm -rf "$lib"
+if [ -d /usr/local/libexec ]; then /usr/bin/rmdir --ignore-fail-on-non-empty /usr/local/libexec; fi
+finished=1' comet-remove; /usr/bin/sudo -k

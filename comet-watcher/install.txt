@@ -1,0 +1,1367 @@
+/usr/bin/sudo /usr/bin/sh -c '
+set -e
+cd /
+PATH=/usr/bin
+LC_ALL=C
+export LC_ALL
+umask 022
+uid=${SUDO_UID:-} gid=${SUDO_GID:-}
+for n in "$uid" "$gid"; do
+  case $n in "" | *[!0-9]* | 0*) echo "comet: SUDO_UID and SUDO_GID name no account of yours: run this from your own account, not as root" >&2; exit 1 ;; esac
+done
+cg=$(/usr/bin/cat /proc/self/cgroup)
+case $cg in "" | *"/user@"*) echo "comet: this shell runs under your user manager (a terminal your desktop started), whose processes could freeze or kill the root part: run it over ssh -t (Terminal.app on the Mac) or at a text console" >&2; exit 1 ;; esac
+lib=/usr/local/libexec/comet units=/etc/systemd/system conf=/etc/tmpfiles.d/comet.conf run=/run/comet bt=/usr/bin/bpftrace
+kinds="events close readdir stat"
+scripts="comet comet-close comet-readdir comet-stat comet-wide comet-close-wide comet-readdir-wide comet-stat-wide"
+at=starting t="" dry="" armed="" finished=""
+end() {
+  s=$?
+  trap "" INT TERM HUP QUIT
+  set +e
+  [ -z "$dry" ] || kill -TERM "$dry" 2> /dev/null
+  wait 2> /dev/null
+  left=""
+  if [ -z "$finished" ] && [ -n "$armed" ]; then
+    echo "comet: stopping the watcher units this run started" >&2
+    for k in $armed; do
+      /usr/bin/systemctl disable --now "comet-watch@$k.path" > /dev/null 2>&1
+      /usr/bin/systemctl stop "comet-watch@$k.service" > /dev/null 2>&1
+    done
+    for k in $armed; do
+      case $(/usr/bin/systemctl is-enabled "comet-watch@$k.path" 2> /dev/null) in enabled*) left="$left comet-watch@$k.path(enabled)" ;; "") left="$left comet-watch@$k.path(unknown)" ;; esac
+      for u in path service; do
+        case $(/usr/bin/systemctl is-active "comet-watch@$k.$u" 2> /dev/null) in inactive | failed) ;; "") left="$left comet-watch@$k.$u(unknown)" ;; *) left="$left comet-watch@$k.$u" ;; esac
+      done
+    done
+  fi
+  [ -z "$t" ] || /usr/bin/rm -rf "$t"
+  if [ -n "$finished" ]; then
+    echo "comet: installed. comet-core starts a watcher when it wants one (its pipes: $run)"
+  elif [ -n "$left" ]; then
+    echo "comet: FAILED at $at (exit $s): still enabled or running, or systemd did not say:$left; run it again, or the removal paste" >&2
+  elif [ -n "$armed" ]; then
+    echo "comet: FAILED at $at (exit $s): the watcher units it started are stopped and disabled (systemd says so), any others are as they were; run it again" >&2
+  else
+    echo "comet: FAILED at $at (exit $s): this run started no watcher unit (the units of an earlier install are as they were)" >&2
+  fi
+  exit "$s"
+}
+trap end EXIT
+trap "exit 1" INT TERM HUP QUIT
+at="checking this computer"
+for x in /usr/bin/systemctl /usr/bin/systemd-tmpfiles /usr/bin/sha256sum /usr/bin/timeout /usr/bin/stat; do
+  [ -x "$x" ] || { echo "comet: $x is missing: comet on Linux needs systemd and coreutils" >&2; exit 1; }
+done
+[ -r /sys/kernel/btf/vmlinux ] || { echo "comet: /sys/kernel/btf/vmlinux is missing: bpftrace needs a kernel built with BTF" >&2; exit 1; }
+lock=$(/usr/bin/cat /sys/kernel/security/lockdown 2> /dev/null || :)
+case $lock in *"[confidentiality]"*) echo "comet: the kernel is locked down (confidentiality), which stops bpftrace" >&2; exit 1 ;; esac
+if /usr/bin/grep -qs "^[[:space:]]*user_allow_other" /etc/fuse.conf; then echo "comet: /etc/fuse.conf turns on user_allow_other, which lets a program of yours mount a FUSE file system on $run/user that can hang systemd (PID 1) when it looks there: turn it off (a # at the start of that line, as root) and run this again, or keep comet off this computer while something you use needs it" >&2; exit 1; fi
+if [ -x "$bt" ]; then :; elif [ -x /usr/bin/pacman ]; then
+  at="checking that pacman would install bpftrace alone"
+  need=$(/usr/bin/pacman -Sp --needed --noconfirm --print-format %n bpftrace)
+  case $need in "" | bpftrace) ;; *) echo "comet: pacman would also install or upgrade other packages: run pacman -Syu first" >&2; exit 1 ;; esac
+  at="installing bpftrace (pacman)"
+  trap "" QUIT
+  /usr/bin/pacman -S --needed --noconfirm --noprogressbar bpftrace
+  trap "exit 1" INT TERM HUP QUIT
+  [ -x "$bt" ] || { echo "comet: pacman left no $bt" >&2; exit 1; }
+else
+  echo "comet: there is no $bt: install bpftrace 0.27 or later with your package manager, then run this again" >&2
+  exit 1
+fi
+echo "comet: $("$bt" --version 2> /dev/null | /usr/bin/head -n 1), kernel $(/usr/bin/uname -r)"
+at="writing the files into a folder of root"
+t=$(/usr/bin/mktemp -d /run/comet-install.XXXXXXXX)
+put() { /usr/bin/cat > "$t/$1"; }
+fill() { /usr/bin/sed -e "s/@UID@/$uid/g" -e "s/@GID@/$gid/g" > "$t/$1"; }
+put comet.bt << "EOF_COMET"
+
+config = {
+  print_maps_on_exit = false;
+  missing_probes = warn;
+  max_strlen = 1024;
+  str_trunc_trailer = ""
+}
+
+let @xp = lruhash(4096);
+let @sq = hash(1024);
+let @pd = lruhash(4096);
+let @pk = lruhash(4096);
+let @pa = lruhash(4096);
+let @pb = lruhash(4096);
+let @px = lruhash(4096);
+let @py = lruhash(4096);
+
+macro mine(u) {
+  (uid == (uint64)(u) || (uint64)curtask->cred->euid.val == (uint64)(u) ||
+   (uint64)curtask->loginuid.val == (uint64)(u))
+}
+
+macro next_seq(@s) {
+  let $q = @s[cpu] + 1;
+  @s[cpu] = $q;
+  $q
+}
+
+macro walk(vm, de) {
+  let $m = container_of(vm, typeof(struct mount), mnt);
+  let $d = de;
+  let $p : string[1024] = "";
+  let $ok = 0;
+  for ($i : 0..64) {
+    if ($d == $m->mnt.mnt_root) {
+      if ($m == $m->mnt_parent) {
+        $ok = 1;
+        break;
+      }
+      $d = $m->mnt_mountpoint;
+      $m = $m->mnt_parent;
+      continue;
+    }
+    if ($d == $d->d_parent) {
+      $ok = 1;
+      break;
+    }
+    let $n = str($d->d_name.name, 256);
+    if (strlen($p) + strlen($n) >= 1022) {
+      break;
+    }
+    $p = str_concat(str_concat("/", $n), $p);
+    $d = $d->d_parent;
+  }
+  if ($ok == 0) {
+    $p = str_concat("?", $p);
+  }
+  if ($p == "") {
+    $p = "/";
+  }
+  $p
+}
+
+macro stash(@pd, @pk, @pa, @pb, @px, @py, de, k, $a, $b, x, y) {
+  @pd[tid] = (uint64)(de);
+  @pk[tid] = (uint64)(k);
+  @pa[tid] = $a;
+  @pb[tid] = $b;
+  @px[tid] = (uint64)(x);
+  @py[tid] = (uint64)(y);
+}
+
+macro unstash(@pd, @pk, @pa, @pb, @px, @py) {
+  _ = delete(@pd, tid);
+  _ = delete(@pk, tid);
+  _ = delete(@pa, tid);
+  _ = delete(@pb, tid);
+  _ = delete(@px, tid);
+  _ = delete(@py, tid);
+}
+
+begin {
+  if ($1 == 0) {
+    printf("# comet-error no uid given\n");
+    exit();
+  }
+  printf("# comet 2 kind=events uid=%d wide=0 boot_ns=%llu wall=%s\n", $1, nsecs(boot),
+    strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+interval:s:1 {
+  printf("# h boot_ns=%llu wall=%s\n", nsecs(boot), strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+fentry:vmlinux:security_file_open / mine($1) / {
+  $q = next_seq(@sq);
+  $p = path(args.file->f_path);
+  $fm = args.file->f_mode;
+  $ff = args.file->f_flags;
+  $fl = ($fm & 3) | (($fm & 0x100000) != 0 ? 4 : 0) | (($ff & 0x200) != 0 ? 8 : 0) |
+        (($ff & 0x20) != 0 ? 16 : 0) | (($ff & 0x400) != 0 ? 32 : 0);
+  if (($ff & 0x20) != 0) {
+    @xp[(uint64)args.file] = $p;
+  }
+  printf("o %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d %o %llu:%s\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    $fl, args.file->f_inode->i_mode, strlen($p), $p);
+}
+
+rawtracepoint:sched_process_fork / mine($1) && args.child->pid == args.child->tgid / {
+  $q = next_seq(@sq);
+  printf("f %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d %llu %d\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    args.child->tgid, args.child->start_boottime, args.child->real_parent->tgid);
+}
+
+rawtracepoint:sched_process_exec / mine($1) / {
+  $q = next_seq(@sq);
+  $fk = (uint64)args.bprm->file;
+  let $exe : string[1024] = "";
+  $how = 0;
+  if (has_key(@xp, $fk)) {
+    $exe = @xp[$fk];
+    _ = delete(@xp, $fk);
+    $how = 1;
+  } else {
+    $exe = str(args.bprm->filename);
+  }
+  $as = curtask->mm->arg_start;
+  $al = (int64)curtask->mm->arg_end - (int64)$as;
+  $n = $al;
+  if ($n > 1020) {
+    $n = 1020;
+  }
+  if ($n < 0) {
+    $n = 0;
+  }
+  printf("x %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d %llu:%s %d %lld %rx\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    $how, strlen($exe), $exe, args.bprm->argc, $al, buf(uptr((uint8 *)$as), $n));
+}
+
+rawtracepoint:sched_process_exit / args.group_dead && mine($1) / {
+  $q = next_seq(@sq);
+  printf("e %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    args.p->exit_code);
+}
+
+fentry:vmlinux:security_path_unlink / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.dir->mnt, args.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 1, $p, $none, args.dentry->d_inode->i_mode, 0);
+}
+
+fentry:vmlinux:security_path_rmdir / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.dir->mnt, args.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 2, $p, $none, args.dentry->d_inode->i_mode, 0);
+}
+
+fentry:vmlinux:security_path_mkdir / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.dir->mnt, args.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 3, $p, $none, args.mode, 0);
+}
+
+fentry:vmlinux:security_path_mknod / mine($1) / {
+  $t = args.mode & 0xF000;
+  if ($t == 0x1000 || $t == 0x2000 || $t == 0x6000 || $t == 0xC000) {
+    let $none : string[1024] = "";
+    $p = walk(args.dir->mnt, args.dentry);
+    stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 4, $p, $none, args.mode, 0);
+  }
+}
+
+fentry:vmlinux:security_path_symlink / mine($1) / {
+  let $tg : string[1024] = "";
+  $tg = str(args.old_name);
+  $p = walk(args.dir->mnt, args.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 5, $p, $tg, 0xA1FF, 0);
+}
+
+fentry:vmlinux:security_path_link / mine($1) / {
+  $a = walk(args.new_dir->mnt, args.old_dentry);
+  $b = walk(args.new_dir->mnt, args.new_dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.new_dentry, 6, $a, $b, 0, 0);
+}
+
+fentry:vmlinux:security_path_rename / mine($1) / {
+  $a = walk(args.old_dir->mnt, args.old_dentry);
+  $b = walk(args.new_dir->mnt, args.new_dentry);
+  $ex = args.new_dentry->d_inode != 0 ? 1 : 0;
+  $dirs = (args.old_dentry->d_inode->i_mode & 0xF000) == 0x4000 ? 1 : 0;
+  if ($ex == 1 && (args.new_dentry->d_inode->i_mode & 0xF000) == 0x4000) {
+    $dirs = $dirs | 2;
+  }
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.old_dentry, 7, $a, $b, args.flags, $ex + 2 * $dirs);
+}
+
+fentry:vmlinux:security_path_chmod / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.path->mnt, args.path->dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.path->dentry, 8, $p, $none, args.mode, 0);
+}
+
+fentry:vmlinux:security_path_chown / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.path->mnt, args.path->dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.path->dentry, 9, $p, $none, 0, 0);
+}
+
+fentry:vmlinux:security_path_truncate / mine($1) / {
+  let $none : string[1024] = "";
+  let $p : string[1024] = "";
+  $p = path(args.path);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.path->dentry, 10, $p, $none, 0, 0);
+}
+
+fentry:vmlinux:security_file_truncate / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.file->f_path.mnt, args.file->f_path.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.file->f_path.dentry, 10, $p, $none, 0, 0);
+}
+
+fexit:vmlinux:vfs_unlink / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 1) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    if (retval == 0) {
+      printf("u %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], strlen($p), $p);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s u %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_rmdir / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 2) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    if (retval == 0) {
+      printf("u %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], strlen($p), $p);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s d %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_mkdir / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 3) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (is_err(retval)) {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s c %lld %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        (int64)retval, strlen($p), $p);
+    } else {
+      $md = (uint64)retval->d_inode->i_mode;
+      if ($md == 0) {
+        $md = @px[tid] | 0x4000;
+      }
+      printf("c %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        $md, strlen($p), $p, strlen($b), $b);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_mknod / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 4) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (retval == 0) {
+      printf("c %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], strlen($p), $p, strlen($b), $b);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s c %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_symlink / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 5) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (retval == 0) {
+      printf("c %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], strlen($p), $p, strlen($b), $b);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s c %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_link / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.new_dentry && @pk[tid] == 6) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (retval == 0) {
+      printf("l %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        strlen($p), $p, strlen($b), $b);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s l %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($b), $b);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_rename / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.rd->old_dentry && @pk[tid] == 7) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (retval == 0) {
+      printf("r %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %llu %llu %llu %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], @py[tid] & 1, @py[tid] >> 1, strlen($p), $p, strlen($b), $b);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s r %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:notify_change / has_key(@pd, tid) / {
+  $k = @pk[tid];
+  if (@pd[tid] == (uint64)args.dentry && ($k == 8 || $k == 9 || ($k == 10 && (args.attr->ia_valid & 8) != 0))) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    if (retval != 0) {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %s %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        $k == 8 ? "m" : ($k == 9 ? "w" : "t"), retval, strlen($p), $p);
+    } else if ($k == 8) {
+      printf("m %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        args.attr->ia_mode, strlen($p), $p);
+    } else if ($k == 9) {
+      $v = args.attr->ia_valid;
+      $nu = ($v & 2) != 0 ? (int64)args.attr->ia_uid.val : (int64)-1;
+      $ng = ($v & 4) != 0 ? (int64)args.attr->ia_gid.val : (int64)-1;
+      printf("w %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %lld %lld %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        $nu, $ng, strlen($p), $p);
+    } else {
+      printf("t %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+EOF_COMET
+put comet-close.bt << "EOF_COMET"
+
+config = {
+  print_maps_on_exit = false;
+  missing_probes = warn;
+  max_strlen = 1024;
+  str_trunc_trailer = ""
+}
+
+let @wp = lruhash(16384);
+let @wo = lruhash(16384);
+let @wd = lruhash(16384);
+let @sq = hash(1024);
+
+macro mine(u) {
+  (uid == (uint64)(u) || (uint64)curtask->cred->euid.val == (uint64)(u) ||
+   (uint64)curtask->loginuid.val == (uint64)(u))
+}
+
+macro next_seq(@s) {
+  let $q = @s[cpu] + 1;
+  @s[cpu] = $q;
+  $q
+}
+
+begin {
+  if ($1 == 0) {
+    printf("# comet-error no uid given\n");
+    exit();
+  }
+  printf("# comet 1 kind=close uid=%d wide=0 boot_ns=%llu wall=%s\n", $1, nsecs(boot),
+    strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+interval:s:1 {
+  printf("# h boot_ns=%llu wall=%s\n", nsecs(boot), strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+fentry:vmlinux:security_file_open
+/ mine($1) && (args.file->f_mode & 2) != 0 && (args.file->f_inode->i_mode & 0xF000) == 0x8000 / {
+  $k = (uint64)args.file;
+  @wp[$k] = path(args.file->f_path);
+  @wo[$k] = pid;
+  if ((args.file->f_flags & 0x200) != 0) {
+    @wd[$k] = 1;
+  }
+}
+
+fentry:vmlinux:security_file_permission / (args.mask & 2) != 0 / {
+  $k = (uint64)args.file;
+  if (has_key(@wp, $k)) {
+    @wd[$k] = 1;
+  }
+}
+
+fentry:vmlinux:file_update_time {
+  $k = (uint64)args.file;
+  if (has_key(@wp, $k)) {
+    @wd[$k] = 1;
+  }
+}
+
+fentry:vmlinux:security_file_truncate {
+  $k = (uint64)args.file;
+  if (has_key(@wp, $k)) {
+    @wd[$k] = 1;
+  }
+}
+
+fentry:vmlinux:__fput / has_key(@wp, (uint64)args.file) / {
+  $k = (uint64)args.file;
+  $q = next_seq(@sq);
+  $p = @wp[$k];
+  $c = has_key(@wd, $k) ? 1 : 0;
+  printf("C %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d %llu %llu:%s\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    $c, @wo[$k], strlen($p), $p);
+  _ = delete(@wp, $k);
+  _ = delete(@wo, $k);
+  _ = delete(@wd, $k);
+}
+EOF_COMET
+put comet-readdir.bt << "EOF_COMET"
+
+config = {
+  print_maps_on_exit = false;
+  missing_probes = warn;
+  max_strlen = 1024;
+  str_trunc_trailer = ""
+}
+
+let @sq = hash(1024);
+
+macro mine(u) {
+  (uid == (uint64)(u) || (uint64)curtask->cred->euid.val == (uint64)(u) ||
+   (uint64)curtask->loginuid.val == (uint64)(u))
+}
+
+macro next_seq(@s) {
+  let $q = @s[cpu] + 1;
+  @s[cpu] = $q;
+  $q
+}
+
+begin {
+  if ($1 == 0) {
+    printf("# comet-error no uid given\n");
+    exit();
+  }
+  printf("# comet 1 kind=readdir uid=%d wide=0 boot_ns=%llu wall=%s\n", $1, nsecs(boot),
+    strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+interval:s:1 {
+  printf("# h boot_ns=%llu wall=%s\n", nsecs(boot), strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+fentry:vmlinux:security_file_permission
+/ (args.file->f_inode->i_mode & 0xF000) == 0x4000 && (args.mask & 4) != 0 && args.file->f_pos == 0 && mine($1) / {
+  $q = next_seq(@sq);
+  $p = path(args.file->f_path);
+  printf("D %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %llu:%s\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    strlen($p), $p);
+}
+EOF_COMET
+put comet-stat.bt << "EOF_COMET"
+
+config = {
+  print_maps_on_exit = false;
+  missing_probes = warn;
+  max_strlen = 1024;
+  str_trunc_trailer = ""
+}
+
+let @sq = hash(1024);
+
+macro mine(u) {
+  (uid == (uint64)(u) || (uint64)curtask->cred->euid.val == (uint64)(u) ||
+   (uint64)curtask->loginuid.val == (uint64)(u))
+}
+
+macro next_seq(@s) {
+  let $q = @s[cpu] + 1;
+  @s[cpu] = $q;
+  $q
+}
+
+begin {
+  if ($1 == 0) {
+    printf("# comet-error no uid given\n");
+    exit();
+  }
+  printf("# comet 1 kind=stat uid=%d wide=0 boot_ns=%llu wall=%s\n", $1, nsecs(boot),
+    strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+interval:s:1 {
+  printf("# h boot_ns=%llu wall=%s\n", nsecs(boot), strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+fentry:vmlinux:security_inode_getattr / mine($1) / {
+  $q = next_seq(@sq);
+  $p = path(args.path);
+  printf("S %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    args.path->dentry->d_inode->i_mode, strlen($p), $p);
+}
+EOF_COMET
+put comet-wide.bt << "EOF_COMET"
+
+config = {
+  print_maps_on_exit = false;
+  missing_probes = warn;
+  max_strlen = 1024;
+  str_trunc_trailer = ""
+}
+
+let @xp = lruhash(4096);
+let @sq = hash(1024);
+let @pd = lruhash(4096);
+let @pk = lruhash(4096);
+let @pa = lruhash(4096);
+let @pb = lruhash(4096);
+let @px = lruhash(4096);
+let @py = lruhash(4096);
+
+macro mine(u) {
+  true
+}
+
+macro next_seq(@s) {
+  let $q = @s[cpu] + 1;
+  @s[cpu] = $q;
+  $q
+}
+
+macro walk(vm, de) {
+  let $m = container_of(vm, typeof(struct mount), mnt);
+  let $d = de;
+  let $p : string[1024] = "";
+  let $ok = 0;
+  for ($i : 0..64) {
+    if ($d == $m->mnt.mnt_root) {
+      if ($m == $m->mnt_parent) {
+        $ok = 1;
+        break;
+      }
+      $d = $m->mnt_mountpoint;
+      $m = $m->mnt_parent;
+      continue;
+    }
+    if ($d == $d->d_parent) {
+      $ok = 1;
+      break;
+    }
+    let $n = str($d->d_name.name, 256);
+    if (strlen($p) + strlen($n) >= 1022) {
+      break;
+    }
+    $p = str_concat(str_concat("/", $n), $p);
+    $d = $d->d_parent;
+  }
+  if ($ok == 0) {
+    $p = str_concat("?", $p);
+  }
+  if ($p == "") {
+    $p = "/";
+  }
+  $p
+}
+
+macro stash(@pd, @pk, @pa, @pb, @px, @py, de, k, $a, $b, x, y) {
+  @pd[tid] = (uint64)(de);
+  @pk[tid] = (uint64)(k);
+  @pa[tid] = $a;
+  @pb[tid] = $b;
+  @px[tid] = (uint64)(x);
+  @py[tid] = (uint64)(y);
+}
+
+macro unstash(@pd, @pk, @pa, @pb, @px, @py) {
+  _ = delete(@pd, tid);
+  _ = delete(@pk, tid);
+  _ = delete(@pa, tid);
+  _ = delete(@pb, tid);
+  _ = delete(@px, tid);
+  _ = delete(@py, tid);
+}
+
+begin {
+  if ($1 == 0) {
+    printf("# comet-error no uid given\n");
+    exit();
+  }
+  printf("# comet 2 kind=events uid=%d wide=1 boot_ns=%llu wall=%s\n", $1, nsecs(boot),
+    strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+interval:s:1 {
+  printf("# h boot_ns=%llu wall=%s\n", nsecs(boot), strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+fentry:vmlinux:security_file_open / mine($1) / {
+  $q = next_seq(@sq);
+  $p = path(args.file->f_path);
+  $fm = args.file->f_mode;
+  $ff = args.file->f_flags;
+  $fl = ($fm & 3) | (($fm & 0x100000) != 0 ? 4 : 0) | (($ff & 0x200) != 0 ? 8 : 0) |
+        (($ff & 0x20) != 0 ? 16 : 0) | (($ff & 0x400) != 0 ? 32 : 0);
+  if (($ff & 0x20) != 0) {
+    @xp[(uint64)args.file] = $p;
+  }
+  printf("o %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d %o %llu:%s\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    $fl, args.file->f_inode->i_mode, strlen($p), $p);
+}
+
+rawtracepoint:sched_process_fork / mine($1) && args.child->pid == args.child->tgid / {
+  $q = next_seq(@sq);
+  printf("f %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d %llu %d\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    args.child->tgid, args.child->start_boottime, args.child->real_parent->tgid);
+}
+
+rawtracepoint:sched_process_exec / mine($1) / {
+  $q = next_seq(@sq);
+  $fk = (uint64)args.bprm->file;
+  let $exe : string[1024] = "";
+  $how = 0;
+  if (has_key(@xp, $fk)) {
+    $exe = @xp[$fk];
+    _ = delete(@xp, $fk);
+    $how = 1;
+  } else {
+    $exe = str(args.bprm->filename);
+  }
+  $as = curtask->mm->arg_start;
+  $al = (int64)curtask->mm->arg_end - (int64)$as;
+  $n = $al;
+  if ($n > 1020) {
+    $n = 1020;
+  }
+  if ($n < 0) {
+    $n = 0;
+  }
+  printf("x %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d %llu:%s %d %lld %rx\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    $how, strlen($exe), $exe, args.bprm->argc, $al, buf(uptr((uint8 *)$as), $n));
+}
+
+rawtracepoint:sched_process_exit / args.group_dead && mine($1) / {
+  $q = next_seq(@sq);
+  printf("e %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    args.p->exit_code);
+}
+
+fentry:vmlinux:security_path_unlink / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.dir->mnt, args.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 1, $p, $none, args.dentry->d_inode->i_mode, 0);
+}
+
+fentry:vmlinux:security_path_rmdir / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.dir->mnt, args.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 2, $p, $none, args.dentry->d_inode->i_mode, 0);
+}
+
+fentry:vmlinux:security_path_mkdir / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.dir->mnt, args.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 3, $p, $none, args.mode, 0);
+}
+
+fentry:vmlinux:security_path_mknod / mine($1) / {
+  $t = args.mode & 0xF000;
+  if ($t == 0x1000 || $t == 0x2000 || $t == 0x6000 || $t == 0xC000) {
+    let $none : string[1024] = "";
+    $p = walk(args.dir->mnt, args.dentry);
+    stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 4, $p, $none, args.mode, 0);
+  }
+}
+
+fentry:vmlinux:security_path_symlink / mine($1) / {
+  let $tg : string[1024] = "";
+  $tg = str(args.old_name);
+  $p = walk(args.dir->mnt, args.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.dentry, 5, $p, $tg, 0xA1FF, 0);
+}
+
+fentry:vmlinux:security_path_link / mine($1) / {
+  $a = walk(args.new_dir->mnt, args.old_dentry);
+  $b = walk(args.new_dir->mnt, args.new_dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.new_dentry, 6, $a, $b, 0, 0);
+}
+
+fentry:vmlinux:security_path_rename / mine($1) / {
+  $a = walk(args.old_dir->mnt, args.old_dentry);
+  $b = walk(args.new_dir->mnt, args.new_dentry);
+  $ex = args.new_dentry->d_inode != 0 ? 1 : 0;
+  $dirs = (args.old_dentry->d_inode->i_mode & 0xF000) == 0x4000 ? 1 : 0;
+  if ($ex == 1 && (args.new_dentry->d_inode->i_mode & 0xF000) == 0x4000) {
+    $dirs = $dirs | 2;
+  }
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.old_dentry, 7, $a, $b, args.flags, $ex + 2 * $dirs);
+}
+
+fentry:vmlinux:security_path_chmod / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.path->mnt, args.path->dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.path->dentry, 8, $p, $none, args.mode, 0);
+}
+
+fentry:vmlinux:security_path_chown / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.path->mnt, args.path->dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.path->dentry, 9, $p, $none, 0, 0);
+}
+
+fentry:vmlinux:security_path_truncate / mine($1) / {
+  let $none : string[1024] = "";
+  let $p : string[1024] = "";
+  $p = path(args.path);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.path->dentry, 10, $p, $none, 0, 0);
+}
+
+fentry:vmlinux:security_file_truncate / mine($1) / {
+  let $none : string[1024] = "";
+  $p = walk(args.file->f_path.mnt, args.file->f_path.dentry);
+  stash(@pd, @pk, @pa, @pb, @px, @py, args.file->f_path.dentry, 10, $p, $none, 0, 0);
+}
+
+fexit:vmlinux:vfs_unlink / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 1) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    if (retval == 0) {
+      printf("u %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], strlen($p), $p);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s u %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_rmdir / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 2) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    if (retval == 0) {
+      printf("u %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], strlen($p), $p);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s d %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_mkdir / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 3) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (is_err(retval)) {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s c %lld %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        (int64)retval, strlen($p), $p);
+    } else {
+      $md = (uint64)retval->d_inode->i_mode;
+      if ($md == 0) {
+        $md = @px[tid] | 0x4000;
+      }
+      printf("c %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        $md, strlen($p), $p, strlen($b), $b);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_mknod / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 4) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (retval == 0) {
+      printf("c %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], strlen($p), $p, strlen($b), $b);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s c %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_symlink / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.dentry && @pk[tid] == 5) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (retval == 0) {
+      printf("c %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], strlen($p), $p, strlen($b), $b);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s c %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_link / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.new_dentry && @pk[tid] == 6) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (retval == 0) {
+      printf("l %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        strlen($p), $p, strlen($b), $b);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s l %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($b), $b);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:vfs_rename / has_key(@pd, tid) / {
+  if (@pd[tid] == (uint64)args.rd->old_dentry && @pk[tid] == 7) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    $b = @pb[tid];
+    if (retval == 0) {
+      printf("r %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %llu %llu %llu %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        @px[tid], @py[tid] & 1, @py[tid] >> 1, strlen($p), $p, strlen($b), $b);
+    } else {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s r %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        retval, strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+
+fexit:vmlinux:notify_change / has_key(@pd, tid) / {
+  $k = @pk[tid];
+  if (@pd[tid] == (uint64)args.dentry && ($k == 8 || $k == 9 || ($k == 10 && (args.attr->ia_valid & 8) != 0))) {
+    $q = next_seq(@sq);
+    $p = @pa[tid];
+    if (retval != 0) {
+      printf("F %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %s %d %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        $k == 8 ? "m" : ($k == 9 ? "w" : "t"), retval, strlen($p), $p);
+    } else if ($k == 8) {
+      printf("m %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        args.attr->ia_mode, strlen($p), $p);
+    } else if ($k == 9) {
+      $v = args.attr->ia_valid;
+      $nu = ($v & 2) != 0 ? (int64)args.attr->ia_uid.val : (int64)-1;
+      $ng = ($v & 4) != 0 ? (int64)args.attr->ia_gid.val : (int64)-1;
+      printf("w %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %lld %lld %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        $nu, $ng, strlen($p), $p);
+    } else {
+      printf("t %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %llu:%s\n",
+        cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+        uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+        strlen($p), $p);
+    }
+    unstash(@pd, @pk, @pa, @pb, @px, @py);
+  }
+}
+EOF_COMET
+put comet-close-wide.bt << "EOF_COMET"
+
+config = {
+  print_maps_on_exit = false;
+  missing_probes = warn;
+  max_strlen = 1024;
+  str_trunc_trailer = ""
+}
+
+let @wp = lruhash(16384);
+let @wo = lruhash(16384);
+let @wd = lruhash(16384);
+let @sq = hash(1024);
+
+macro mine(u) {
+  true
+}
+
+macro next_seq(@s) {
+  let $q = @s[cpu] + 1;
+  @s[cpu] = $q;
+  $q
+}
+
+begin {
+  if ($1 == 0) {
+    printf("# comet-error no uid given\n");
+    exit();
+  }
+  printf("# comet 1 kind=close uid=%d wide=1 boot_ns=%llu wall=%s\n", $1, nsecs(boot),
+    strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+interval:s:1 {
+  printf("# h boot_ns=%llu wall=%s\n", nsecs(boot), strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+fentry:vmlinux:security_file_open
+/ mine($1) && (args.file->f_mode & 2) != 0 && (args.file->f_inode->i_mode & 0xF000) == 0x8000 / {
+  $k = (uint64)args.file;
+  @wp[$k] = path(args.file->f_path);
+  @wo[$k] = pid;
+  if ((args.file->f_flags & 0x200) != 0) {
+    @wd[$k] = 1;
+  }
+}
+
+fentry:vmlinux:security_file_permission / (args.mask & 2) != 0 / {
+  $k = (uint64)args.file;
+  if (has_key(@wp, $k)) {
+    @wd[$k] = 1;
+  }
+}
+
+fentry:vmlinux:file_update_time {
+  $k = (uint64)args.file;
+  if (has_key(@wp, $k)) {
+    @wd[$k] = 1;
+  }
+}
+
+fentry:vmlinux:security_file_truncate {
+  $k = (uint64)args.file;
+  if (has_key(@wp, $k)) {
+    @wd[$k] = 1;
+  }
+}
+
+fentry:vmlinux:__fput / has_key(@wp, (uint64)args.file) / {
+  $k = (uint64)args.file;
+  $q = next_seq(@sq);
+  $p = @wp[$k];
+  $c = has_key(@wd, $k) ? 1 : 0;
+  printf("C %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %d %llu %llu:%s\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    $c, @wo[$k], strlen($p), $p);
+  _ = delete(@wp, $k);
+  _ = delete(@wo, $k);
+  _ = delete(@wd, $k);
+}
+EOF_COMET
+put comet-readdir-wide.bt << "EOF_COMET"
+
+config = {
+  print_maps_on_exit = false;
+  missing_probes = warn;
+  max_strlen = 1024;
+  str_trunc_trailer = ""
+}
+
+let @sq = hash(1024);
+
+macro mine(u) {
+  true
+}
+
+macro next_seq(@s) {
+  let $q = @s[cpu] + 1;
+  @s[cpu] = $q;
+  $q
+}
+
+begin {
+  if ($1 == 0) {
+    printf("# comet-error no uid given\n");
+    exit();
+  }
+  printf("# comet 1 kind=readdir uid=%d wide=1 boot_ns=%llu wall=%s\n", $1, nsecs(boot),
+    strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+interval:s:1 {
+  printf("# h boot_ns=%llu wall=%s\n", nsecs(boot), strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+fentry:vmlinux:security_file_permission
+/ (args.file->f_inode->i_mode & 0xF000) == 0x4000 && (args.mask & 4) != 0 && args.file->f_pos == 0 && mine($1) / {
+  $q = next_seq(@sq);
+  $p = path(args.file->f_path);
+  printf("D %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %llu:%s\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    strlen($p), $p);
+}
+EOF_COMET
+put comet-stat-wide.bt << "EOF_COMET"
+
+config = {
+  print_maps_on_exit = false;
+  missing_probes = warn;
+  max_strlen = 1024;
+  str_trunc_trailer = ""
+}
+
+let @sq = hash(1024);
+
+macro mine(u) {
+  true
+}
+
+macro next_seq(@s) {
+  let $q = @s[cpu] + 1;
+  @s[cpu] = $q;
+  $q
+}
+
+begin {
+  if ($1 == 0) {
+    printf("# comet-error no uid given\n");
+    exit();
+  }
+  printf("# comet 1 kind=stat uid=%d wide=1 boot_ns=%llu wall=%s\n", $1, nsecs(boot),
+    strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+interval:s:1 {
+  printf("# h boot_ns=%llu wall=%s\n", nsecs(boot), strftime("%Y-%m-%dT%H:%M:%S.%f%z", nsecs(boot)));
+}
+
+fentry:vmlinux:security_inode_getattr / mine($1) / {
+  $q = next_seq(@sq);
+  $p = path(args.path);
+  printf("S %llu %llu %llu %u %llu %d %llu %u %u %llu:%s %o %llu:%s\n",
+    cpu, $q, nsecs(boot), pid, curtask->group_leader->start_boottime, curtask->real_parent->tgid,
+    uid, curtask->cred->euid.val, curtask->loginuid.val, strlen(comm), comm,
+    args.path->dentry->d_inode->i_mode, strlen($p), $p);
+}
+EOF_COMET
+fill comet-watch << "EOF_COMET"
+set -eu
+PATH=/usr/bin
+LC_ALL=C
+export LC_ALL
+umask 077
+kind=${1:-} uid=@UID@ gid=@GID@
+lib=/usr/local/libexec/comet run=/run/comet
+case $kind in
+  events) s=comet ;;
+  close | readdir | stat) s=comet-$kind ;;
+  *)
+    echo "comet-watch: no such kind: $kind (these are: events, close, readdir, stat)" >&2
+    exit 2
+    ;;
+esac
+p=$run/$kind.pipe
+d=$(/usr/bin/stat -c "%F %u %g %a" -- "$run" 2> /dev/null) || d=missing
+if [ "$d" != "directory 0 0 755" ]; then
+  echo "comet-watch: $run is not the folder of root with mode 755 (it is: $d): run systemd-tmpfiles --create /etc/tmpfiles.d/comet.conf as root" >&2
+  exit 1
+fi
+f=$(/usr/bin/stat -c "%F %u %g %a" -- "$p" 2> /dev/null) || f=missing
+if [ "$f" != "fifo $uid $gid 600" ]; then
+  echo "comet-watch: $p is not a pipe of uid $uid and gid $gid with mode 600 (it is: $f): run systemd-tmpfiles --create /etc/tmpfiles.d/comet.conf as root" >&2
+  exit 1
+fi
+exec > "$p"
+case $(/usr/bin/stat -c %F -- "$run/user/want-others" 2> /dev/null || :) in
+  "regular file" | "regular empty file") s=$s-wide ;;
+esac
+export __BPFTRACE_NOTIFY_PROBES_ATTACHED=1
+exec /usr/bin/bpftrace -B line -q "$lib/$s.bt" "$uid"
+EOF_COMET
+put comet-watch@.path << "EOF_COMET"
+[Unit]
+Description=comet: start the %i watcher while /run/comet/user/want-%i exists
+
+[Path]
+PathExists=/run/comet/user/want-%i
+Unit=comet-watch@%i.service
+
+[Install]
+WantedBy=paths.target
+EOF_COMET
+put comet-watch@.service << "EOF_COMET"
+[Unit]
+Description=comet: the %i watcher (bpftrace into /run/comet/%i.pipe)
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/sh /usr/local/libexec/comet/comet-watch %i
+IgnoreSIGPIPE=no
+KillSignal=SIGINT
+TimeoutStopSec=10
+Restart=no
+StandardInput=null
+StandardOutput=null
+StandardError=truncate:/run/comet/watch-%i.err
+LimitCORE=0
+LimitFSIZE=16M
+MemoryMax=1G
+EOF_COMET
+fill comet.conf << "EOF_COMET"
+d /run/comet 0755 root root -
+p /run/comet/events.pipe 0600 @UID@ @GID@ -
+p /run/comet/close.pipe 0600 @UID@ @GID@ -
+p /run/comet/readdir.pipe 0600 @UID@ @GID@ -
+p /run/comet/stat.pipe 0600 @UID@ @GID@ -
+f /run/comet/watch-events.err 0644 root root -
+f /run/comet/watch-close.err 0644 root root -
+f /run/comet/watch-readdir.err 0644 root root -
+f /run/comet/watch-stat.err 0644 root root -
+d /run/comet/user 0700 @UID@ @GID@ -
+EOF_COMET
+if /usr/bin/grep -l -e @UID@ -e @GID@ "$t"/* > /dev/null; then echo "comet: a file still names @UID@ or @GID@" >&2; exit 1; fi
+/usr/bin/sh -n "$t/comet-watch"
+at="checking that each script loads (bpftrace --dry-run, at most 120 s each)"
+for f in $scripts; do
+  /usr/bin/timeout -k 5 120 "$bt" --dry-run "$t/$f.bt" "$uid" > "$t/dry-$f.txt" 2>&1 < /dev/null &
+  dry=$!
+  rc=0
+  wait "$dry" || rc=$?
+  dry=""
+  w=$(/usr/bin/grep -c WARNING "$t/dry-$f.txt" || :)
+  if [ "$rc" != 0 ]; then
+    case $rc in 124 | 137) rc="$rc: it ran over 120 s" ;; esac
+    echo "comet: $f.bt does not load (exit $rc), so nothing is installed. What bpftrace said:" >&2
+    /usr/bin/grep -m 8 -e ERROR -e error "$t/dry-$f.txt" | /usr/bin/cut -c 1-300 >&2 || :
+    exit 1
+  fi
+  echo "comet: $f.bt loads ($w warnings)"
+done
+at="installing the files"
+/usr/bin/install -d -o root -g root -m 755 "$lib"
+for d in / /usr /usr/local /usr/local/libexec "$lib"; do
+  x=$(/usr/bin/stat -c "%F %u %a" -- "$d")
+  case $x in "directory 0 "[0-7][0145][0145] | "directory 0 "[0-7][0-7][0145][0145]) ;; *) echo "comet: $d is not a folder only root can change ($x), and root would run comet from it: give it to root, not writable by group or others, then run this again" >&2; exit 1 ;; esac
+done
+for f in $scripts; do /usr/bin/install -o root -g root -m 644 "$t/$f.bt" "$lib/$f.bt"; done
+/usr/bin/install -o root -g root -m 644 "$t/comet-watch" "$lib/comet-watch"
+/usr/bin/install -o root -g root -m 644 "$t/comet-watch@.path" "$units/comet-watch@.path"
+/usr/bin/install -o root -g root -m 644 "$t/comet-watch@.service" "$units/comet-watch@.service"
+/usr/bin/install -o root -g root -m 644 "$t/comet.conf" "$conf"
+set -- "$lib/comet-watch"
+for f in $scripts; do set -- "$@" "$lib/$f.bt"; done
+/usr/bin/sha256sum "$@" "$units/comet-watch@.path" "$units/comet-watch@.service" "$conf" > "$t/installed.sha256"
+/usr/bin/install -o root -g root -m 644 "$t/installed.sha256" "$lib/installed.sha256"
+at="making $run (systemd-tmpfiles)"
+/usr/bin/systemd-tmpfiles --create "$conf"
+x=$(/usr/bin/stat -c "%F %u %g %a" -- "$run")
+[ "$x" = "directory 0 0 755" ] || { echo "comet: $run is not as it should be ($x)" >&2; exit 1; }
+for k in $kinds; do
+  x=$(/usr/bin/stat -c "%F %u %g %a" -- "$run/$k.pipe")
+  [ "$x" = "fifo $uid $gid 600" ] || { echo "comet: $run/$k.pipe is not as it should be ($x)" >&2; exit 1; }
+  x=$(/usr/bin/stat -c "%F %u %g %a" -- "$run/watch-$k.err")
+  case $x in "regular file 0 0 644" | "regular empty file 0 0 644") ;; *) echo "comet: $run/watch-$k.err is not as it should be ($x)" >&2; exit 1 ;; esac
+done
+x=$(/usr/bin/stat -c "%F %u %g %a" -- "$run/user")
+[ "$x" = "directory $uid $gid 700" ] || { echo "comet: $run/user is not as it should be ($x)" >&2; exit 1; }
+at="starting the path units (systemctl)"
+/usr/bin/systemctl daemon-reload
+for k in $kinds; do
+  armed="$armed $k"
+  /usr/bin/systemctl reset-failed "comet-watch@$k.path" "comet-watch@$k.service" > /dev/null 2>&1 || :
+  /usr/bin/systemctl enable --quiet "comet-watch@$k.path"
+  /usr/bin/systemctl restart "comet-watch@$k.path"
+  /usr/bin/systemctl try-restart "comet-watch@$k.service"
+done
+at="checking the units"
+for k in $kinds; do
+  e=$(/usr/bin/systemctl is-enabled "comet-watch@$k.path" || :)
+  a=$(/usr/bin/systemctl is-active "comet-watch@$k.path" || :)
+  w=$(/usr/bin/systemctl is-active "comet-watch@$k.service" || :)
+  echo "comet: comet-watch@$k.path $e, $a; its watcher $w"
+  [ "$e" = enabled ] && [ "$a" = active ] || { echo "comet: comet-watch@$k.path is not enabled and active" >&2; exit 1; }
+done
+finished=1' comet-install; /usr/bin/sudo -k
