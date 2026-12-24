@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""Full regression test suite for CATALYST's unified modern terminal (comet-term + comet-core).
+
+Run after EVERY feature or bug fix so new changes never break previously working behavior:
+  python3 scripts/verify-comet-term.py --all --shots-dir <scratch_dir>
+  python3 scripts/verify-comet-term.py --backend
+  python3 scripts/verify-comet-term.py --visual --shots-dir <scratch_dir>
+
+Safety guarantees:
+  - Backend tests run in an isolated PTY (`HC_TERMINAL_ID=verify-reg-*`) using read-only commands.
+  - Visual tests always open temporary Herdr tabs, close them in `finally:`, clear their
+    temporary comet-core blocks, and restore focus to the originally active agent/tab.
+  - Screenshots are written ONLY to `--shots-dir` (default `/tmp/comet-term-shots`), never the repo.
+"""
+import argparse
+import fcntl
+import glob
+import json
+import os
+import pty
+import select
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+
+BIN = os.path.expanduser("~/.local/bin/comet-core")
+REPO_ROOT = "/home/paracite/Projects/catalyst"
+
+
+def run_backend():
+    tid = f"verify-reg-{os.getpid()}"
+
+    def blocks(after=0, wait=0):
+        r = subprocess.run(
+            [BIN, "blocks", "--terminal", tid, "--after", str(after), "--wait", str(wait)],
+            capture_output=True, text=True, timeout=5,
+        )
+        return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}
+
+    def complete(text):
+        b0 = blocks()
+        sseq0 = b0.get("suggest_seq", 0)
+        subprocess.run([BIN, "complete", "--terminal", tid, "--text", text], check=True, capture_output=True, timeout=3)
+        t0 = time.time()
+        while time.time() - t0 < 2.0:
+            b = blocks()
+            if b.get("suggest_seq", 0) > sseq0:
+                return b.get("suggestions", []), b.get("completed_line"), round((time.time() - t0) * 1000)
+            time.sleep(0.05)
+        return None, None, round((time.time() - t0) * 1000)
+
+    def run_cmd(cmd, wait_s=3.5):
+        b0 = blocks()
+        n0 = b0.get("total_blocks", 0)
+        seq0 = b0.get("seq", 0)
+        subprocess.run([BIN, "exec", "--terminal", tid, "--text", cmd], check=True, capture_output=True, timeout=3)
+        t0 = time.time()
+        last = b0
+        while time.time() - t0 < wait_s:
+            last = blocks()
+            blks = last.get("blocks", [])
+            if cmd.strip() == "clear":
+                if last.get("seq", 0) > seq0 and last.get("total_blocks", 1) == 0:
+                    return None, last
+            elif last.get("total_blocks", 0) > n0 and blks and not blks[-1].get("running"):
+                return blks[-1], last
+            time.sleep(0.05)
+        blks = last.get("blocks", [])
+        return (blks[-1] if blks else None), last
+
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
+    env = os.environ.copy()
+    env["HC_TERMINAL_ID"] = tid
+    env["TERM"] = "xterm-256color"
+
+    proc = subprocess.Popen(
+        [BIN, "shell"],
+        stdin=slave, stdout=slave, stderr=slave,
+        cwd=REPO_ROOT, env=env, preexec_fn=os.setsid,
+    )
+    os.close(slave)
+
+    stop = threading.Event()
+
+    def pty_reader():
+        while not stop.is_set():
+            if select.select([master], [], [], 0.05)[0]:
+                try:
+                    data = os.read(master, 16384)
+                    if not data:
+                        break
+                    for _ in range(data.count(b"\x1b[6n")):
+                        os.write(master, b"\x1b[10;1R")
+                    if b"\x1b[?2004$p" in data:
+                        os.write(master, b"\x1b[?2004;2$y")
+                except OSError:
+                    break
+
+    threading.Thread(target=pty_reader, daemon=True).start()
+
+    fails = []
+
+    def check(cond, msg):
+        print(f"  [{'PASS' if cond else 'FAIL'}] {msg}")
+        if not cond:
+            fails.append(msg)
+
+    try:
+        sock = f"/run/user/{os.getuid()}/comet-shell/in.{tid}.sock"
+        for _ in range(40):
+            if os.path.exists(sock):
+                break
+            time.sleep(0.05)
+        time.sleep(0.5)
+        check(os.path.exists(sock), f"control socket ready ({sock})")
+
+        print("\n=== BACKEND 1: TAB COMPLETION ===")
+        for prefix, min_cnt, expect_comp in [
+            ("ls ", 5, None),
+            ("ls --", 20, None),
+            ("cd com", 2, "cd comet"),
+            ("cd ", 3, None),
+            ("git ", 30, None),
+            ("rg --", 50, None),
+            ("cat RE", 0, "cat README.md "),
+            ("echo $HO", 2, None),
+        ]:
+            items, comp, ms = complete(prefix)
+            ok = items is not None and len(items) >= min_cnt and (expect_comp is None or comp == expect_comp)
+            check(ok, f"complete({prefix!r}) -> {ms}ms count={len(items) if items is not None else None} completed={comp!r}")
+
+        print("\n=== BACKEND 2: CTRL+T FILES & CTRL+R HISTORY ===")
+        rf = subprocess.run([BIN, "files", "--cwd", REPO_ROOT, "--query", "shell.rs", "--limit", "10"],
+                            capture_output=True, text=True, timeout=5)
+        fjson = json.loads(rf.stdout)
+        check(fjson.get("kind") == "files" and any("shell.rs" in x for x in fjson.get("items", [])),
+              f"files('shell.rs') -> {fjson.get('items', [])[:2]}")
+
+        rh = subprocess.run([BIN, "history", "--terminal", tid, "--query", "git", "--limit", "10"],
+                            capture_output=True, text=True, timeout=5)
+        hjson = json.loads(rh.stdout)
+        check(hjson.get("kind") == "history" and isinstance(hjson.get("items"), list),
+              f"history('git') -> {len(hjson.get('items', []))} matches")
+
+        print("\n=== BACKEND 3: SAFE COMMANDS (ALL NATIVE COLORED ANSI) ===")
+        for cmd, min_lines in [
+            ("ls", 5),
+            ("lsa", 8),
+            ("lt", 10),
+            ("git status", 4),
+            ("g status", 4),
+            ("rg StreamEvent comet/core/src/shell.rs", 5),
+            ("find comet/core/src -maxdepth 2 -type f", 5),
+            ("cat comet/core/Cargo.toml | head -n 4", 4),
+            ("python3 -c 'print(40+2)'", 1),
+            ("echo hello world", 1),
+            ("realpath README.md", 1),
+            ("ip -br a", 1),
+            ("ping -c 1 127.0.0.1", 4),
+            ("sleep 0.2 && echo done", 1),
+        ]:
+            b, _ = run_cmd(cmd, wait_s=4.0)
+            ok = b and b.get("exit_code") == 0 and b["body"]["kind"] == "ansi" and len(b["body"].get("lines", [])) >= min_lines
+            check(ok, f"{cmd} -> rc={b.get('exit_code') if b else None} kind={b['body']['kind'] if b else None} lines={len(b['body'].get('lines', [])) if b else 0}")
+
+        print("\n=== BACKEND 4: ZOXIDE & LIVE CWD ===")
+        for cmd, want_cwd in [
+            ("cd comet", f"{REPO_ROOT}/comet"),
+            ("cd ..", REPO_ROOT),
+            ("cd /tmp", "/tmp"),
+            ("cd catalyst", REPO_ROOT),
+        ]:
+            run_cmd(cmd)
+            time.sleep(0.15)
+            got = blocks().get("cwd")
+            check(got == want_cwd, f"{cmd} -> cwd={got}")
+
+        print("\n=== BACKEND 5: TUI / PASSWORD HANDOFF & NO FALSE FLICKER ===")
+        # zi (inline fzf inside command substitution)
+        subprocess.run([BIN, "exec", "--terminal", tid, "--text", "zi"], capture_output=True)
+        time.sleep(0.5)
+        zi_tui = blocks().get("mode") == "tui"
+        os.write(master, b"\x1b")
+        time.sleep(0.45)
+        zi_back = blocks().get("mode") == "blocks"
+        check(zi_tui and zi_back, f"zi -> tui={zi_tui}, returned={zi_back}")
+
+        # ff (fzf --preview)
+        subprocess.run([BIN, "exec", "--terminal", tid, "--text", "ff"], capture_output=True)
+        time.sleep(0.5)
+        ff_tui = blocks().get("mode") == "tui"
+        os.write(master, b"\x1b")
+        time.sleep(0.45)
+        ff_back = blocks().get("mode") == "blocks"
+        check(ff_tui and ff_back, f"ff -> tui={ff_tui}, returned={ff_back}")
+
+        # nvim
+        subprocess.run([BIN, "exec", "--terminal", tid, "--text", "nvim -u NONE"], capture_output=True)
+        nv_tui = False
+        t0 = time.time()
+        while time.time() - t0 < 1.5:
+            if blocks().get("mode") == "tui":
+                nv_tui = True
+                break
+            time.sleep(0.05)
+        time.sleep(0.25)
+        os.write(master, b"\x1b:q!\r")
+        nv_back = False
+        t0 = time.time()
+        while time.time() - t0 < 1.5:
+            if blocks().get("mode") == "blocks":
+                nv_back = True
+                break
+            time.sleep(0.05)
+        check(nv_tui and nv_back, f"nvim -> tui={nv_tui}, returned={nv_back}")
+
+        # read -s (no_echo password handoff)
+        subprocess.run([BIN, "exec", "--terminal", tid, "--text", "read -s -p 'Secret: ' _tmp_pw"], capture_output=True)
+        time.sleep(0.35)
+        fr_pw = blocks()
+        pw_tui = bool(fr_pw.get("no_echo") and fr_pw.get("mode") == "tui")
+        os.write(master, b"\r")
+        time.sleep(0.35)
+        pw_back = blocks().get("mode") == "blocks"
+        check(pw_tui and pw_back, f"read -s -> no_echo_tui={pw_tui}, returned={pw_back}")
+
+        # normal sleep must NOT flicker to tui
+        subprocess.run([BIN, "exec", "--terminal", tid, "--text", "sleep 0.35 && echo ok"], capture_output=True)
+        flickered = False
+        t0 = time.time()
+        while time.time() - t0 < 0.55:
+            if blocks().get("mode") == "tui":
+                flickered = True
+            time.sleep(0.04)
+        check(not flickered, f"sleep 0.35 -> no false TUI flicker (flickered={flickered})")
+
+        print("\n=== BACKEND 6: LIFECYCLE (CLEAR & EXIT) ===")
+        run_cmd("clear")
+        time.sleep(0.15)
+        check(blocks().get("total_blocks") == 0, f"clear -> total_blocks={blocks().get('total_blocks')}")
+        subprocess.run([BIN, "exec", "--terminal", tid, "--text", "exit"], capture_output=True)
+        rc = proc.wait(timeout=3)
+        check(rc == 0 and not os.path.exists(sock), f"exit -> rc={rc}, sock_cleaned={not os.path.exists(sock)}")
+
+        print(f"\nBACKEND SUMMARY: {len(fails)} failure(s)")
+        return len(fails) == 0
+    finally:
+        stop.set()
+        if proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except Exception:
+                pass
+        os.close(master)
+        subprocess.run([BIN, "clear-blocks", "--terminal", tid], capture_output=True)
+
+
+def run_visual(shots_dir):
+    os.makedirs(shots_dir, exist_ok=True)
+    env = os.environ.copy()
+    hypr_dirs = glob.glob(f"/run/user/{os.getuid()}/hypr/*")
+    if hypr_dirs:
+        env["HYPRLAND_INSTANCE_SIGNATURE"] = os.path.basename(hypr_dirs[0])
+
+    def run(cmd, check=False):
+        return subprocess.run(cmd, capture_output=True, text=True, check=check, env=env)
+
+    def shot(name):
+        p = os.path.join(shots_dir, name)
+        run(["herdr-app", "shot", p], check=True)
+        print(f"  SHOT: {p}")
+        return p
+
+    def get_active_herdr_term():
+        st = json.loads(run(["herdr-app", "status"]).stdout)
+        ls = json.loads(run(["herdr-app", "ls"]).stdout)
+        tab_id = st.get("tab")
+        for sp in ls.get("spaces", []):
+            for t in sp.get("tabs", []):
+                if t.get("id") == tab_id:
+                    for p in t.get("terminals", []):
+                        if p.get("terminal"):
+                            return tab_id, p["terminal"]
+        return tab_id, None
+
+    # Save active agent/tab so we always restore focus cleanly
+    init_st = json.loads(run(["herdr-app", "status"]).stdout)
+    orig_agent = init_st.get("agent")
+    orig_tab = init_st.get("tab")
+
+    # Focus Herdr in Hyprland so wtype goes strictly to Herdr
+    cl_raw = run(["hyprctl", "clients", "-j"]).stdout.strip()
+    clients = json.loads(cl_raw) if cl_raw.startswith("[") else []
+    for c in clients:
+        if "herdr" in str(c.get("class", "")).lower():
+            run(["hyprctl", "dispatch", "focuswindow", f"address:{c['address']}"])
+            time.sleep(0.3)
+            break
+
+    fails = []
+
+    def check(cond, msg):
+        print(f"  [{'PASS' if cond else 'FAIL'}] {msg}")
+        if not cond:
+            fails.append(msg)
+
+    tabs_to_close = []
+    tids_to_clear = []
+    try:
+        print("\n=== VISUAL 1: EMPTY STATE (NO 'TERMINAL READY', NO 'N cmds') ===")
+        run(["herdr-app", "do", "tab.new", "--folder", REPO_ROOT, "--name", "reg-1"], check=True)
+        time.sleep(1.4)
+        t1, tid1 = get_active_herdr_term()
+        tabs_to_close.append(t1)
+        tids_to_clear.append(tid1)
+        shot("01_empty_clean.png")
+
+        print("\n=== VISUAL 2: COLORED ANSI BLOCKS + ICONS + SCROLLBARS ===")
+        for cmd in ["ls", "g status", "find comet -maxdepth 3 -type d"]:
+            run([BIN, "exec", "--terminal", tid1, "--text", cmd])
+            time.sleep(0.45)
+        time.sleep(0.35)
+        shot("02_ansi_blocks_icons.png")
+
+        print("\n=== VISUAL 3: TAB & SHIFT+TAB COMPLETION + DRAFT ACROSS TABS ===")
+        run(["wtype", "ls --"])
+        time.sleep(0.2)
+        # Switch to a second tab and back to verify draft persistence
+        run(["herdr-app", "do", "tab.new", "--folder", REPO_ROOT, "--name", "reg-2"], check=True)
+        time.sleep(0.9)
+        t2, tid2 = get_active_herdr_term()
+        tabs_to_close.append(t2)
+        tids_to_clear.append(tid2)
+        run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
+        time.sleep(0.45)
+        run(["wtype", "-k", "Tab"])
+        time.sleep(0.55)
+        run(["wtype", "-k", "Tab"])
+        time.sleep(0.2)
+        run(["wtype", "-k", "Tab"])
+        time.sleep(0.2)
+        run(["wtype", "-M", "shift", "-k", "Tab", "-m", "shift"])
+        time.sleep(0.25)
+        shot("03_tab_shifttab_draft.png")
+        run(["wtype", "-k", "Escape"])
+        time.sleep(0.15)
+        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        time.sleep(0.2)
+
+        print("\n=== VISUAL 4: CTRL+T FUZZY FILES ===")
+        run(["wtype", "-M", "ctrl", "-k", "t", "-m", "ctrl"])
+        time.sleep(0.4)
+        run(["wtype", "shell.rs"])
+        time.sleep(0.4)
+        shot("04_ctrl_t_files.png")
+        run(["wtype", "-k", "Return"])
+        time.sleep(0.25)
+        shot("04b_ctrl_t_inserted.png")
+        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        time.sleep(0.2)
+
+        print("\n=== VISUAL 5: CTRL+R FUZZY HISTORY ===")
+        run(["wtype", "-M", "ctrl", "-k", "r", "-m", "ctrl"])
+        time.sleep(0.35)
+        run(["wtype", "git"])
+        time.sleep(0.45)
+        shot("05_ctrl_r_filtered.png")
+        run(["wtype", "-k", "Return"])
+        time.sleep(0.25)
+        shot("05b_ctrl_r_loaded.png")
+        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        time.sleep(0.2)
+
+        print("\n=== VISUAL 6: ZSH VI-MODE + NATIVE GPUI CLIPBOARD YANK ===")
+        sentinel = "echo vi_clip_ok_987"
+        run(["wtype", sentinel])
+        time.sleep(0.2)
+        # Enter normal mode with Esc, yank whole line with yy (tests cx.write_to_clipboard!)
+        run(["wtype", "-k", "Escape"])
+        time.sleep(0.2)
+        run(["wtype", "yy"])
+        time.sleep(0.25)
+        shot("06_vi_normal_yank.png")
+        clip = run(["wl-paste", "-n"]).stdout
+        check(clip == sentinel, f"vi `yy` wrote to clipboard via cx.write_to_clipboard (got={clip!r})")
+        # Return to insert mode & clear
+        run(["wtype", "i"])
+        time.sleep(0.15)
+        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        time.sleep(0.2)
+
+        print("\n=== VISUAL 7: ^b t CLASSIC TOGGLE & RESTORE ===")
+        run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
+        time.sleep(0.2)
+        run(["wtype", "t"])
+        time.sleep(0.5)
+        shot("07_classic_toggle.png")
+        run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
+        time.sleep(0.2)
+        run(["wtype", "t"])
+        time.sleep(0.5)
+        shot("07b_modern_restored.png")
+
+        print("\n=== VISUAL 8: LIVE ZOXIDE `zi` & FZF `ff` TUI HANDOFF ===")
+        run([BIN, "exec", "--terminal", tid1, "--text", "zi"])
+        time.sleep(0.95)
+        shot("08_zi_tui.png")
+        run(["wtype", "-k", "Escape"])
+        time.sleep(0.75)
+
+        run([BIN, "exec", "--terminal", tid1, "--text", "ff"])
+        time.sleep(0.95)
+        shot("09_ff_tui.png")
+        run(["wtype", "-k", "Escape"])
+        time.sleep(0.75)
+        shot("09b_after_ff.png")
+
+        st = json.loads(run(["herdr-app", "status"]).stdout)
+        check(st.get("errors") == [], f"herdr-app status errors={st.get('errors')}")
+        print(f"\nVISUAL SUMMARY: {len(fails)} failure(s)")
+        return len(fails) == 0
+    finally:
+        for t in tabs_to_close:
+            if t:
+                run(["herdr-app", "do", "tab.close", "--id", t])
+                time.sleep(0.25)
+        for tid in tids_to_clear:
+            if tid:
+                run([BIN, "clear-blocks", "--terminal", tid])
+        if orig_agent:
+            run(["herdr-app", "do", "agent.focus", "--terminal", orig_agent])
+        elif orig_tab:
+            run(["herdr-app", "do", "tab.select", "--id", orig_tab])
+        print(f"Restored focus to agent={orig_agent or orig_tab}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--backend", action="store_true", help="Run Gate 3 backend PTY regression suite")
+    ap.add_argument("--visual", action="store_true", help="Run Gate 4 live Herdr visual regression suite")
+    ap.add_argument("--all", action="store_true", help="Run both backend and visual suites")
+    ap.add_argument("--shots-dir", default="/tmp/comet-term-shots", help="Directory for visual screenshots")
+    args = ap.parse_args()
+    if not (args.backend or args.visual or args.all):
+        args.all = True
+
+    ok = True
+    if args.all or args.backend:
+        ok = run_backend() and ok
+    if args.all or args.visual:
+        ok = run_visual(args.shots_dir) and ok
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -52,28 +52,36 @@ cd /home/paracite/Projects/catalyst && ./install.sh --skip-packages
 - If Rust changed, confirm `comet.service` is active and answering on `~/.local/state/comet/sock`.
 - Restart Herdr (`herdr-app do app.restart`), wait ~2.5s, and confirm `herdr-app status` reports `"errors": []`.
 
-### Gate 3 — Automated Background PTY & CLI Integration Test
-Run an isolated `comet-core shell` under `pty.openpty()` with a unique `HC_TERMINAL_ID`:
-- **Critical:** Always run a **continuous background reader thread** draining the PTY master fd and answering DSR (`\x1b[6n` → `\x1b[10;1R`) and DECRQM (`\x1b[?2004$p` → `\x1b[?2004;2$y`), emulating Ghostty. Without continuous draining, the 4 KiB Linux PTY buffer fills up and stalls the shell.
-- Assert all core behaviors:
+### Gate 3 — Full Automated Background PTY & CLI Regression Suite
+Always run the **entire** regression suite (not just tests for the new change) so new features never break older ones:
+```bash
+python3 /home/paracite/Projects/catalyst/scripts/verify-comet-term.py --backend
+```
+- Runs an isolated `comet-core shell` under `pty.openpty()` with a **continuous background reader thread** draining the PTY master fd and answering DSR (`\x1b[6n` → `\x1b[10;1R`) and DECRQM (`\x1b[?2004$p` → `\x1b[?2004;2$y`), emulating Ghostty so the 4 KiB Linux PTY buffer never stalls.
+- Asserts **every** core backend feature every time:
   - **Tab completion (`comet-core complete`):** `ls `, `ls --`, `cd com`, `cd `, `git `, `rg --` (>100 options), `cat RE` (unique inline completion), `echo $HO`.
-  - **Fuzzy files (`comet-core files`):** returns matching relative paths cleanly.
-  - **Visualizers & aliases:** `ls` & `lsa` → `file_grid`; `lt` (`eza --tree`) → `ansi` (tree preserved); `git status` & `g status` → `git_cards` (and clean repo → `ansi`); single-file & multi-file `rg` → `search_tree`; compound commands (`cmd | head`, `a && b`) → `ansi`.
+  - **Fuzzy files & history (`comet-core files`, `comet-core history`):** matching paths and history queries.
+  - **Output rendering:** All commands (`ls`, `lsa`, `lt`, `git status`, `g status`, `rg`, `find`, compound commands) render as native colored ANSI (`body.kind == "ansi"`).
   - **Zoxide & live `cwd`:** `cd <dir>`, `cd ..`, `cd /tmp`, `cd <zoxide-query>` all update `blocks().cwd` immediately.
   - **TUI & password handoff:** `zi` (inline `fzf` inside `$(...)`), `ff` (`fzf --preview`), `nvim`, and `read -s` (`no_echo`) all switch `mode` to `"tui"` and cleanly return to `"blocks"` on exit; normal `sleep` must NOT falsely flicker to `"tui"`.
   - **Lifecycle:** `clear` clears `total_blocks` to `0`; `exit` exits with code `0` and removes `in.<tid>.sock`.
 
-### Gate 4 — Live Visual Verification in Herdr (Mandatory for UI/Key Changes)
-Never trust backend tests alone for UI or keyboard behavior:
-1. Ensure Herdr is focused in Hyprland (`hyprctl dispatch focuswindow`) before sending real Wayland keypresses via `wtype`.
-2. Open a temporary tab (`herdr-app do tab.new`), exercise the real UX with `wtype` (`Tab`, `Shift+Tab`, `Ctrl+T`, `Ctrl+R`, `Esc`, `^b t`), and capture screenshots with `herdr-app shot <scratch/*.png>`.
-3. **Inspect every screenshot visually** (open the PNGs and verify the actual rendered pixels—not just exit codes). Check that:
-   - Text is readable and scales with `Ctrl+Shift+=` / `Ctrl+-`.
-   - Overlays (`TAB`, `HISTORY`, `FILES`) filter and update live on keypresses.
-   - `Enter` in `Ctrl+R` / `Ctrl+T` loads into the prompt without executing.
-   - `zi` / `ff` hand off cleanly to Ghostty and return cleanly on `Esc`.
-   - `herdr-app status` has `"errors": []`.
-4. Close temporary tabs and refocus the user's active agent pane in `finally:`.
+### Gate 4 — Full Live Visual Regression in Herdr (Mandatory for UI/Key Changes)
+Never test only the newly touched widget—always run the **entire** visual regression suite so every existing UI/keyboard flow is re-verified:
+```bash
+python3 /home/paracite/Projects/catalyst/scripts/verify-comet-term.py --visual --shots-dir <scratch_dir>
+```
+1. Focuses Herdr in Hyprland, opens temporary tabs, and always closes them + restores focus to the active agent pane in `finally:`.
+2. **Inspect EVERY screenshot visually** (open all PNGs in `<scratch_dir>` and verify the actual rendered pixels—not just exit codes):
+   - Empty state: clean dot-grid, no `"TERMINAL READY"`, no `"N cmds"`.
+   - ANSI output blocks (`ls`, `g status`, `find`): crisp colors, top-bar Clear broom icon, clipboard icon, plain exit code, outer & inner scrollbars.
+   - Real `Tab` / `Shift+Tab` cycling (equal-width grid, truncation) & draft persistence across tab switches.
+   - Real `Ctrl+T` fuzzy files & `Ctrl+R` fuzzy history: live filtering, `Enter` inserts/loads into prompt without executing.
+   - Real zsh vi-mode (`Esc` → `NORMAL` badge + cyan block cursor) + native GPUI clipboard yank (`yy` verified via `wl-paste`).
+   - `^b t` toggle into classic Ghostty and back to modern view.
+   - Live `zi` and `ff` TUI handoff to Ghostty and clean return on `Esc`.
+   - `herdr-app status` reports `"errors": []`.
+3. Whenever you add a new feature, **add a corresponding check to [scripts/verify-comet-term.py](file:///home/paracite/Projects/catalyst/scripts/verify-comet-term.py)** so it stays covered in all future regressions.
 
 ---
 
