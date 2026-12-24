@@ -247,8 +247,10 @@ comet_mods() {
   local c=$here/comet/mod
   put_dir "$c/mods/comet" "$H/mods/comet"
   put_dir "$c/mods/comet-open" "$H/mods/comet-open"
+  put_dir "$c/mods/comet-term" "$H/mods/comet-term"
   put_file "$c/layouts/comet.json" "$H/layouts/comet.json"
   put_file "$c/layouts/comet.svg" "$H/layouts/comet.svg"
+  put_file "$c/layouts/comet-term.json" "$H/layouts/comet-term.json"
 }
 
 # comet-core, built here and run as you by systemd (comet's own
@@ -354,7 +356,7 @@ checks() {
   [ "$DRY" = 0 ] || return 0
   local m bad=0 out
   if have herdr-app && [ -d "$H/mods/ram" ]; then
-    for m in ram ram-menu ram-toast ram-notice ram-pane prefix comet comet-open; do
+    for m in ram ram-menu ram-toast ram-notice ram-pane prefix comet comet-open comet-term; do
       [ -d "$H/mods/$m" ] || continue
       out=$(cd "$H" && herdr-app check "mods/$m" 2>&1 | grep -v -i -E 'checker submission|stranded script' | tail -n 1)
       case $out in *"check passed"*) ;; *) bad=$((bad + 1)); note "herdr-app check mods/$m: $out" ;; esac

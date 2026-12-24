@@ -3,6 +3,7 @@
     "ctrl-b": "mod.open:prefix",
     "ctrl-=": "mod.open:text-bigger",
     "ctrl-+": "mod.open:text-bigger",
+    "ctrl-shift-=": "mod.open:text-bigger",
     "ctrl--": "mod.open:text-smaller"
   },
   "terminal": {
@@ -53,6 +54,7 @@
     "shift-i": "prefix.ram.bp",
     "shift-p": "prefix.ram.peek",
     "d": "prefix.ram.changes",
+    "t": "prefix.ram.term",
     "shift-r": "prefix.ram.credits",
     "o": "prefix.ram.settings",
     "shift-f": "prefix.ram.files",
