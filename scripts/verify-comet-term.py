@@ -420,6 +420,56 @@ def run_visual(shots_dir):
         time.sleep(0.75)
         shot("09b_after_ff.png")
 
+        print("\n=== VISUAL 9: MULTIPLE MODERN TABS + SPLIT-SCREEN & UNSPLIT ===")
+        # Switch to reg-2, run distinct commands, verify isolated modern terminal per tab
+        run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
+        time.sleep(0.6)
+        run([BIN, "exec", "--terminal", tid2, "--text", "echo 'TAB_2_ISOLATED' && pwd"])
+        time.sleep(0.5)
+        shot("10_tab2_isolated_modern.png")
+
+        # Switch back to reg-1 and verify reg-1 still shows its own blocks
+        run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
+        time.sleep(0.5)
+        shot("10b_tab1_isolated_modern.png")
+
+        # Split reg-2 right directly from modern view (`^b v`!)
+        run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
+        time.sleep(0.5)
+        run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
+        time.sleep(0.2)
+        run(["wtype", "v"])
+        time.sleep(1.1)
+
+        # Verify reg-2 now has 2 panes side-by-side (not full-screen!)
+        ls_after_split = json.loads(run(["herdr-app", "ls"]).stdout)
+        t2_terms = []
+        for sp in ls_after_split.get("spaces", []):
+            for t in sp.get("tabs", []):
+                if t.get("id") == t2:
+                    t2_terms = t.get("terminals", [])
+        check(len(t2_terms) == 2, f"split reg-2 has 2 panes (got={len(t2_terms)})")
+        for tt in t2_terms:
+            if tt.get("terminal") and tt["terminal"] not in tids_to_clear:
+                tids_to_clear.append(tt["terminal"])
+        shot("11_tab2_split_screen.png")
+
+        # While reg-2 is split, switching to reg-1 MUST still show reg-1 in modern view!
+        run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
+        time.sleep(0.5)
+        shot("11b_tab1_modern_while_tab2_split.png")
+
+        # Switching back to reg-2 MUST still show reg-2 split!
+        run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
+        time.sleep(0.5)
+        shot("11c_tab2_still_split.png")
+
+        # Close the second split pane -> reg-2 MUST auto-return to modern view!
+        if len(t2_terms) == 2 and t2_terms[1].get("pane"):
+            run(["herdr-app", "do", "pane.close", "--pane", t2_terms[1]["pane"]], check=True)
+            time.sleep(0.8)
+            shot("11d_tab2_unsplit_modern.png")
+
         st = json.loads(run(["herdr-app", "status"]).stdout)
         check(st.get("errors") == [], f"herdr-app status errors={st.get('errors')}")
         print(f"\nVISUAL SUMMARY: {len(fails)} failure(s)")
