@@ -95,6 +95,7 @@ python3 /home/paracite/Projects/catalyst/scripts/verify-comet-term.py --visual -
   - Module-scope caches (`PATH_CACHE`) must be LRU-capped AND cleared on `globalThis` when a newer module build loads (QuickJS keeps old module scopes alive across hot reloads).
   - Per-terminal maps (`this.drafts`, `shared("comet.term.classic")`) must prune closed terminal IDs against live `panes()` and skip storing empty defaults.
   - Per-block maps (`this.blockScroll`) must prune IDs no longer in `next.blocks` and delete `0` entries.
+- [ ] **GPUI `.track_focus` + `.on_click` trap:** Never attach `.on_click(...)` to the same element that has `.track_focus(this.handle)` — GPUI fires `.on_click` on keyboard `Enter`/`Space` activation of a focused clickable element. Put background click handlers on an inner non-focusable container (e.g., `#ct-stage`).
 - [ ] **Paths & scroll direction:** Use `window.paint_path(path, color)` (not `div().paint_path`); in GPUI on Linux, wheel `dy > 0` scrolls up (toward older blocks).
 
 ### PTY, Bash & TUI Traps (Rust)

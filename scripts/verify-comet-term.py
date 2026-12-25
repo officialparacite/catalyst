@@ -280,10 +280,29 @@ def run_backend():
         check(not flickered, f"sleep 0.45 -> no false TUI flicker (flickered={flickered})")
         check(saw_running and tid not in rc_after, f"running-cmds -> saw_running={saw_running}, cleared_after={tid not in rc_after}")
 
-        print("\n=== BACKEND 6: LIFECYCLE (CLEAR & EXIT) ===")
+        print("\n=== BACKEND 6: HUGE OUTPUT DISK SPOOLING & LIFECYCLE ===")
+        b_big, _ = run_cmd("python3 -c 'print(\"HEAD_SPOOL_0001\"); [print(f\"row_{i:05d}_\" + \"x\"*40) for i in range(13000)]; print(\"TAIL_SPOOL_9999\")'", 10.0)
+        sp_path = b_big.get("spool_path")
+        check(
+            bool(sp_path and os.path.exists(sp_path) and b_big.get("truncated")),
+            f"huge output spooled to disk (spool_path={sp_path}, bytes={b_big.get('total_bytes')})",
+        )
+        exp_r = subprocess.run([BIN, "block-output", "--terminal", tid, "--id", str(b_big["id"])], capture_output=True, text=True, timeout=4)
+        exp_ok = False
+        if exp_r.returncode == 0 and exp_r.stdout.strip():
+            ep = json.loads(exp_r.stdout).get("path")
+            if ep and os.path.exists(ep):
+                txt = open(ep, "r", errors="replace").read()
+                exp_ok = ("HEAD_SPOOL_0001" in txt and "TAIL_SPOOL_9999" in txt)
+                try:
+                    os.remove(ep)
+                except OSError:
+                    pass
+        check(exp_ok, "block-output exports full spooled log (HEAD + TAIL)")
         run_cmd("clear")
         time.sleep(0.15)
         check(blocks().get("total_blocks") == 0, f"clear -> total_blocks={blocks().get('total_blocks')}")
+        check(not (sp_path and os.path.exists(sp_path)), "clear cleaned up spooled disk file")
         subprocess.run([BIN, "exec", "--terminal", tid, "--text", "exit"], capture_output=True)
         rc = proc.wait(timeout=3)
         check(rc == 0 and not os.path.exists(sock), f"exit -> rc={rc}, sock_cleaned={not os.path.exists(sock)}")
@@ -661,6 +680,51 @@ def run_visual(shots_dir):
             shot("14_edit_in_editor_returned.png")
             run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
             time.sleep(0.15)
+
+        # Verify Phase 2: Pure-vim Block Mode (Esc+K, gg/G, v+y yank, / live regex filter, K/J, r reuse)
+        run(["wtype", "-k", "Escape"])
+        time.sleep(0.15)
+        run(["wtype", "K"])
+        time.sleep(0.25)
+        # Step up to the big `find` block (K x3: multiline -> ff -> zi -> find)
+        for _ in range(3):
+            run(["wtype", "K"])
+            time.sleep(0.18)
+        shot("16_block_mode_focused.png")
+        # Jump to first line (gg), select 2 lines with v + j, yank with y -> verify clipboard!
+        run(["wtype", "gg"])
+        time.sleep(0.2)
+        run(["wtype", "v"])
+        time.sleep(0.15)
+        run(["wtype", "j"])
+        time.sleep(0.2)
+        shot("16b_block_mode_visual.png")
+        run(["wtype", "y"])
+        time.sleep(0.25)
+        bm_clip = run(["wl-paste", "--no-newline"]).stdout
+        check(len(bm_clip.splitlines()) == 2, f"Block Mode v+j+y yanked 2 lines to clipboard (got={bm_clip!r})")
+        # Per-block live regex filter (`/watch|render`) -> non-matching lines disappear & stay in Block Mode!
+        run(["wtype", "/"])
+        time.sleep(0.15)
+        run(["wtype", "watch|render"])
+        time.sleep(0.25)
+        run(["wtype", "-k", "Return"])
+        time.sleep(0.25)
+        shot("16c_block_mode_regex_filter.png")
+        # In filtered Block Mode: Space marks first line (after gg) + y yanks ONLY that filtered line!
+        run(["wtype", "gg"])
+        time.sleep(0.15)
+        run(["wtype", "-k", "space"])
+        time.sleep(0.15)
+        run(["wtype", "y"])
+        time.sleep(0.25)
+        flt_clip = run(["wl-paste", "--no-newline"]).stdout
+        check("render" in flt_clip and "\n" not in flt_clip, f"filtered Block Mode Space+y stayed in Block Mode & yanked matching line (got={flt_clip!r})")
+        # Clear filter (`c`) and return to prompt (`q`)
+        run(["wtype", "c"])
+        time.sleep(0.2)
+        run(["wtype", "q"])
+        time.sleep(0.2)
 
         # Verify ^b ? keymaps modal opens with COMET-TERM section
         run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
