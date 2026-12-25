@@ -75,6 +75,7 @@ def run_backend():
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
     env = os.environ.copy()
+    env.pop("COMET_SHELL", None)
     env["HC_TERMINAL_ID"] = tid
     env["TERM"] = "xterm-256color"
 
@@ -168,17 +169,46 @@ def run_backend():
             ok = b and b.get("exit_code") == 0 and b["body"]["kind"] == "ansi" and len(b["body"].get("lines", [])) >= min_lines
             check(ok, f"{cmd} -> rc={b.get('exit_code') if b else None} kind={b['body']['kind'] if b else None} lines={len(b['body'].get('lines', [])) if b else 0}")
 
-        print("\n=== BACKEND 4: ZOXIDE & LIVE CWD ===")
+        print("\n=== BACKEND 4: ZOXIDE, LIVE CWD & SPACES IN TAB COMPLETION ===")
         for cmd, want_cwd in [
             ("cd comet", f"{REPO_ROOT}/comet"),
             ("cd ..", REPO_ROOT),
             ("cd /tmp", "/tmp"),
-            ("cd catalyst", REPO_ROOT),
         ]:
             run_cmd(cmd)
             time.sleep(0.15)
             got = blocks().get("cwd")
-            check(got == want_cwd, f"{cmd} -> cwd={got}")
+            proc_cwd = os.readlink(f"/proc/{proc.pid}/cwd")
+            check(got == want_cwd and proc_cwd == want_cwd, f"{cmd} -> cwd={got}, proc_cwd={proc_cwd}")
+
+        import tempfile, shutil
+        space_root = tempfile.mkdtemp(prefix="comet_spaces_")
+        try:
+            space_dir = os.path.join(space_root, "Srivatsa + Tamilselvi Wedding HD")
+            os.makedirs(space_dir)
+            expected_files = [
+                "01 Srivatsa + Tamilselvi Ceremony.mp4",
+                "02 Srivatsa + Tamilselvi Reception.mp4",
+                "03 Wedding (HD) Highlights.mov",
+                "04 Sub  Double Space.mkv",
+                "05 Bonus Drone Footage.mp4",
+            ]
+            for fn in expected_files:
+                open(os.path.join(space_dir, fn), "w").close()
+            run_cmd(f"cd '{space_dir}'")
+            time.sleep(0.15)
+            got_sp = blocks().get("cwd")
+            proc_sp = os.readlink(f"/proc/{proc.pid}/cwd")
+            check(got_sp == space_dir and proc_sp == space_dir, f"cd space_dir -> cwd & proc_cwd synced ({proc_sp == space_dir})")
+            sp_items, sp_comp, sp_ms = complete("ls ")
+            check(sp_items == expected_files, f"complete('ls ') in space dir -> {len(sp_items)} intact items (got={sp_items})")
+            run_cmd("cd catalyst")
+            time.sleep(0.15)
+            got4 = blocks().get("cwd")
+            proc4 = os.readlink(f"/proc/{proc.pid}/cwd")
+            check(got4 == REPO_ROOT and proc4 == REPO_ROOT, f"cd catalyst -> cwd={got4}, proc_cwd={proc4}")
+        finally:
+            shutil.rmtree(space_root, ignore_errors=True)
 
         print("\n=== BACKEND 5: TUI / PASSWORD HANDOFF & NO FALSE FLICKER ===")
         # zi (inline fzf inside command substitution)
@@ -469,6 +499,58 @@ def run_visual(shots_dir):
             run(["herdr-app", "do", "pane.close", "--pane", t2_terms[1]["pane"]], check=True)
             time.sleep(0.8)
             shot("11d_tab2_unsplit_modern.png")
+
+        print("\n=== VISUAL 10: NEW SPACE AUTO-NAMING & SPACES IN TAB COMPLETION ===")
+        import tempfile, shutil
+        sp_tmp_root = tempfile.mkdtemp(prefix="comet_vis_sp_")
+        sp_dir = os.path.join(sp_tmp_root, "Srivatsa + Tamilselvi Wedding HD")
+        os.makedirs(sp_dir)
+        for fn in [
+            "01 Srivatsa + Tamilselvi Ceremony.mp4",
+            "02 Srivatsa + Tamilselvi Reception.mp4",
+            "03 Wedding (HD) Highlights.mov",
+            "04 Sub  Double Space.mkv",
+            "05 Bonus Drone Footage.mp4",
+        ]:
+            open(os.path.join(sp_dir, fn), "w").close()
+        sp_new_tid = None
+        try:
+            r_sp = run(["herdr-app", "do", "space.new"], check=True)
+            sp_info = json.loads(r_sp.stdout)
+            sp_new_id = sp_info.get("space")
+            sp_new_tid = sp_info.get("terminal")
+            if sp_new_tid:
+                tids_to_clear.append(sp_new_tid)
+            time.sleep(1.3)
+            run([BIN, "exec", "--terminal", sp_new_tid, "--text", f"cd '{sp_dir}'"], check=True)
+            sp_renamed = False
+            got_sp_name = None
+            for _ in range(10):
+                time.sleep(0.25)
+                ls_sp = json.loads(run(["herdr-app", "ls"]).stdout)
+                sp_obj = next((s for s in ls_sp.get("spaces", []) if s.get("id") == sp_new_id), None)
+                got_sp_name = (sp_obj or {}).get("name")
+                if got_sp_name == "Srivatsa + Tamilselvi Wedding HD":
+                    sp_renamed = True
+                    break
+            check(sp_renamed, f"new space auto-named from first tab cd (got={got_sp_name!r})")
+            # Trigger Tab completion & cycle onto the first space-containing filename
+            run(["wtype", "ls "])
+            time.sleep(0.2)
+            run(["wtype", "-k", "Tab"])
+            time.sleep(0.6)
+            run(["wtype", "-k", "Tab"])
+            time.sleep(0.3)
+            shot("12_tab_spaces_and_space_name.png")
+            run(["wtype", "-k", "Escape"])
+            time.sleep(0.15)
+            run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+            time.sleep(0.15)
+        finally:
+            if sp_new_tid:
+                run([BIN, "exec", "--terminal", sp_new_tid, "--text", "exit"])
+                time.sleep(0.55)
+            shutil.rmtree(sp_tmp_root, ignore_errors=True)
 
         st = json.loads(run(["herdr-app", "status"]).stdout)
         check(st.get("errors") == [], f"herdr-app status errors={st.get('errors')}")
