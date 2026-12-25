@@ -365,6 +365,63 @@ def run_backend():
         )
         subprocess.run([BIN, "block-pipe-clear", "--terminal", tid, "--id", str(b_big["id"]), "--all"], check=True, capture_output=True, timeout=4)
 
+        # Verify >1000-line untruncated-in-RAM block: total_lines, full block-filter, block-lines, block-copy, block-edit-push, block-diff
+        b_seq, _ = run_cmd("seq 1 1050", 4.0)
+        seq_id = b_seq["id"]
+        check(
+            b_seq.get("total_lines") == 1050 and b_seq["body"].get("truncated") is True and len(b_seq["body"].get("lines", [])) == 1000,
+            f"seq 1 1050 reports total_lines=1050 with 1000 rendered (got total={b_seq.get('total_lines')}, rendered={len(b_seq['body'].get('lines', []))})",
+        )
+        flt_r = subprocess.run([BIN, "block-filter", "--terminal", tid, "--id", str(seq_id), "--pattern", "^1$"], capture_output=True, text=True, timeout=5)
+        flt_ans = json.loads(flt_r.stdout) if flt_r.returncode == 0 and flt_r.stdout.strip() else {}
+        flt_l0 = "".join(s["text"] for s in (flt_ans.get("lines") or [{}])[0].get("spans", [])) if flt_ans.get("lines") else ""
+        check(
+            flt_ans.get("kind") == "block_filter" and flt_ans.get("matched") == 1 and flt_ans.get("total") == 1050 and flt_l0 == "1",
+            f"block-filter found hidden line ^1$ across all 1050 lines (matched={flt_ans.get('matched')}/{flt_ans.get('total')}, line={flt_l0!r})",
+        )
+        fln_r = subprocess.run([BIN, "block-lines", "--terminal", tid, "--id", str(seq_id), "--limit", "10000"], capture_output=True, text=True, timeout=5)
+        fln_ans = json.loads(fln_r.stdout) if fln_r.returncode == 0 and fln_r.stdout.strip() else {}
+        fln_lines = fln_ans.get("lines") or []
+        fln_first = "".join(s["text"] for s in fln_lines[0].get("spans", [])) if fln_lines else ""
+        fln_last = "".join(s["text"] for s in fln_lines[-1].get("spans", [])) if fln_lines else ""
+        check(
+            fln_ans.get("kind") == "block_lines" and len(fln_lines) == 1050 and fln_first == "1" and fln_last == "1050",
+            f"block-lines loaded all 1050 lines (len={len(fln_lines)}, first={fln_first!r}, last={fln_last!r})",
+        )
+        cp_r = subprocess.run([BIN, "block-copy", "--terminal", tid, "--id", str(seq_id), "--prefix", "$ seq 1 1050"], capture_output=True, text=True, timeout=5)
+        cp_ans = json.loads(cp_r.stdout) if cp_r.returncode == 0 and cp_r.stdout.strip() else {}
+        cp_clip = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=3).stdout
+        cp_lines = cp_clip.splitlines()
+        check(
+            cp_ans.get("kind") == "block_copy" and cp_ans.get("lines") == 1050 and len(cp_lines) == 1051 and cp_lines[0] == "$ seq 1 1050" and cp_lines[1] == "1" and cp_lines[-1] == "1050",
+            f"block-copy copied all 1050 output lines to clipboard (clip_lines={len(cp_lines)})",
+        )
+        # Test block-edit-push (no-op unchanged -> changed=False; modified -> edited stage + diff)
+        exp_seq = json.loads(subprocess.run([BIN, "block-output", "--terminal", tid, "--id", str(seq_id)], check=True, capture_output=True, text=True, timeout=5).stdout)
+        ep_orig = exp_seq["path"]
+        ep_copy = ep_orig + ".same"
+        shutil.copyfile(ep_orig, ep_copy)
+        ed_noop = json.loads(subprocess.run([BIN, "block-edit-push", "--terminal", tid, "--id", str(seq_id), "--orig", ep_orig, "--edited", ep_copy], check=True, capture_output=True, text=True, timeout=5).stdout)
+        check(ed_noop.get("changed") is False, f"block-edit-push skips unchanged file (ans={ed_noop})")
+        exp_seq2 = json.loads(subprocess.run([BIN, "block-output", "--terminal", tid, "--id", str(seq_id)], check=True, capture_output=True, text=True, timeout=5).stdout)
+        ep2_orig = exp_seq2["path"]
+        ep2_mod = ep2_orig + ".mod"
+        raw_txt = open(ep2_orig, "r").read()
+        open(ep2_mod, "w").write("EDITED_LINE_1\n" + "\n".join(raw_txt.splitlines()[1:]) + "\n")
+        ed_ok = json.loads(subprocess.run([BIN, "block-edit-push", "--terminal", tid, "--id", str(seq_id), "--orig", ep2_orig, "--edited", ep2_mod], check=True, capture_output=True, text=True, timeout=5).stdout)
+        b_ed = next((x for x in blocks().get("blocks", []) if x["id"] == seq_id), {})
+        check(
+            ed_ok.get("changed") is True and ed_ok.get("stage") == 1 and b_ed.get("pipe_edited") == [True] and b_ed.get("pipe_added") == 1 and b_ed.get("pipe_removed") == 1,
+            f"block-edit-push created edited stage +1 -1 (ans={ed_ok}, edited={b_ed.get('pipe_edited')})",
+        )
+        df_r = subprocess.run([BIN, "block-diff", "--terminal", tid, "--id", str(seq_id)], capture_output=True, text=True, timeout=5)
+        df_ans = json.loads(df_r.stdout) if df_r.returncode == 0 and df_r.stdout.strip() else {}
+        df_texts = ["".join(s["text"] for s in l.get("spans", [])) for l in df_ans.get("lines", [])]
+        check(
+            df_ans.get("kind") == "block_diff" and df_ans.get("added") == 1 and df_ans.get("removed") == 1 and "-1" in df_texts and "+EDITED_LINE_1" in df_texts,
+            f"block-diff returned unified diff (+{df_ans.get('added')} -{df_ans.get('removed')}, sample={df_texts[:5]})",
+        )
+
         run_cmd("clear")
         time.sleep(0.15)
         check(blocks().get("total_blocks") == 0, f"clear -> total_blocks={blocks().get('total_blocks')}")
@@ -913,6 +970,139 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(0.1)
         send_key("ctrl-c")
         time.sleep(0.15)
+
+        # Verify Full-Output Copy (Y), Full-Output Filter (/), Fullscreen (f), Universal Diff (d) & Editable $EDITOR (e)
+        run([BIN, "exec", "--terminal", tid1, "--text", "seq 1 1050"], check=True)
+        time.sleep(0.65)
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("K")
+        time.sleep(0.25)
+        # 1. Y copies all 1050 output lines (+ $ seq 1 1050 header = 1051 lines)
+        send_text("Y")
+        time.sleep(0.55)
+        full_cp = run(["wl-paste", "--no-newline"]).stdout.splitlines()
+        check(
+            len(full_cp) == 1051 and full_cp[1] == "1" and full_cp[-1] == "1050",
+            f"Y copied full 1050 lines past 1000-line cap (got {len(full_cp)} lines)",
+        )
+        # 2. Full-output / filter finds hidden line 1 (^1$) outside the 1000-line viewport
+        send_text("/")
+        time.sleep(0.15)
+        send_text("^1$")
+        time.sleep(0.2)
+        send_key("enter")
+        time.sleep(0.55)
+        send_text("y")
+        time.sleep(0.25)
+        full_flt = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(full_flt == "1", f"full-output / filter found hidden line ^1$ (got={full_flt!r})")
+        send_text("c")
+        time.sleep(0.2)
+        # 3. Fullscreen (`f`) expands block & loads all 1050 lines (gg -> line 1!)
+        send_text("f")
+        time.sleep(0.55)
+        shot("18_fullscreen_block.png")
+        send_text("gg")
+        time.sleep(0.2)
+        send_text("y")
+        time.sleep(0.25)
+        fs_top = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(fs_top == "1", f"fullscreen (f) loaded line 1 of 1050 (got={fs_top!r})")
+        # 4. Pipe + Universal diff toggle (`d`) inside fullscreen
+        send_text("|")
+        time.sleep(0.15)
+        send_text("sed 's/^1$/ONE/'")
+        time.sleep(0.15)
+        send_key("enter")
+        time.sleep(0.75)
+        send_text("d")
+        time.sleep(0.55)
+        shot("18b_fullscreen_diff.png")
+        send_text("d")
+        time.sleep(0.2)
+        send_text("f")
+        time.sleep(0.25)
+        send_text("c")
+        time.sleep(0.35)
+        # 5. Open block output in $EDITOR (`e`), modify line 1, save (:wq / ZZ) -> creates amber edited stage + diff
+        send_text("e")
+        out_ed_seen = False
+        out_ed_tid = None
+        out_ed_tab = None
+        for _ in range(15):
+            time.sleep(0.2)
+            ls_oe = json.loads(run(["herdr-app", "ls"]).stdout)
+            for s in ls_oe.get("spaces", []):
+                for t in s.get("tabs", []):
+                    if str(t.get("name", "")).startswith("output:"):
+                        out_ed_seen = True
+                        out_ed_tab = t.get("id")
+                        for tm in t.get("terminals", []):
+                            if tm.get("terminal"):
+                                out_ed_tid = tm["terminal"]
+                        break
+            if out_ed_seen:
+                break
+        check(out_ed_seen, "Block Mode `e` opened output in $EDITOR tab")
+        if out_ed_seen:
+            time.sleep(0.65)
+            if use_os_keys or not out_ed_tid:
+                send_text("gg")
+                time.sleep(0.1)
+                send_text("C")
+                time.sleep(0.1)
+                send_text("EDITED_FROM_VIM")
+                time.sleep(0.15)
+                send_key("escape")
+                time.sleep(0.15)
+                send_text(":wq")
+                send_key("enter")
+            else:
+                run(["hc", "keys", out_ed_tid, "g"], check=True)
+                run(["hc", "keys", out_ed_tid, "g"], check=True)
+                time.sleep(0.1)
+                run(["herdr-app", "do", "terminal.send_key", "--terminal", out_ed_tid, "--keys", "shift-c"], check=True)
+                time.sleep(0.15)
+                run(["hc", "send", out_ed_tid, "EDITED_FROM_VIM"], check=True)
+                time.sleep(0.15)
+                run(["hc", "keys", out_ed_tid, "esc"], check=True)
+                time.sleep(0.2)
+                run(["herdr-app", "do", "terminal.send_key", "--terminal", out_ed_tid, "--keys", "shift-z"], check=True)
+                time.sleep(0.1)
+                run(["herdr-app", "do", "terminal.send_key", "--terminal", out_ed_tid, "--keys", "shift-z"], check=True)
+            out_ed_closed = False
+            for _ in range(15):
+                time.sleep(0.2)
+                ls_oe = json.loads(run(["herdr-app", "ls"]).stdout)
+                if not any(
+                    str(t.get("name", "")).startswith("output:")
+                    for s in ls_oe.get("spaces", [])
+                    for t in s.get("tabs", [])
+                ):
+                    out_ed_closed = True
+                    break
+            if not out_ed_closed and out_ed_tab:
+                tabs_to_close.append(out_ed_tab)
+            check(out_ed_closed, "output $EDITOR tab auto-closed after save")
+            time.sleep(0.85)
+            shot("19_edited_stage.png")
+            send_text("d")
+            time.sleep(0.55)
+            shot("19b_edited_stage_diff.png")
+            # Yank line 2 of the unified diff (`-1`) to verify returning from $EDITOR restored Block Mode & diff toggled cleanly
+            send_text("j")
+            time.sleep(0.15)
+            send_text("y")
+            time.sleep(0.25)
+            ed_diff_line = run(["wl-paste", "--no-newline"]).stdout.strip()
+            check(ed_diff_line == "-1", f"edited stage returned in Block Mode & `d` showed unified diff (line 2={ed_diff_line!r})")
+            send_text("d")
+            time.sleep(0.2)
+            send_text("c")
+            time.sleep(0.3)
+        send_text("q")
+        time.sleep(0.2)
 
         # Verify ^b ? keymaps modal opens with COMET-TERM section
         if use_os_keys:
