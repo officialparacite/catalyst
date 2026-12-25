@@ -164,6 +164,8 @@ def run_backend():
             ("ip -br a", 1),
             ("ping -c 1 127.0.0.1", 4),
             ("sleep 0.2 && echo done", 1),
+            ("for i in 1 2 3; do\n  echo \"ml_$i\"\ndone", 3),
+            ("python3 -c '\nx = 20\ny = 22\nprint(x + y)\n'", 1),
         ]:
             b, _ = run_cmd(cmd, wait_s=4.0)
             ok = b and b.get("exit_code") == 0 and b["body"]["kind"] == "ansi" and len(b["body"].get("lines", [])) >= min_lines
@@ -588,6 +590,78 @@ def run_visual(shots_dir):
         print("\n=== VISUAL 11: HEAP SHOWS RUNNING COMMAND (NOT IDLE COMET-CORE) ===")
         run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
         time.sleep(0.4)
+        # Verify Phase 1 UI: ghost-text autosuggestion (`Ctrl+E`/`Ctrl+F`) + multi-line prompt (`Shift+Enter`)
+        run(["wtype", "find com"])
+        time.sleep(0.3)
+        shot("13_ghost_text.png")
+        run(["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"])
+        time.sleep(0.15)
+        run(["wtype", "-M", "ctrl", "-k", "e", "-m", "ctrl"])
+        time.sleep(0.15)
+        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        time.sleep(0.15)
+        run(["wtype", "for i in 1 2 3; do"])
+        run(["wtype", "-M", "shift", "-k", "Return", "-m", "shift"])
+        run(["wtype", "  echo \"line_$i\""])
+        run(["wtype", "-M", "shift", "-k", "Return", "-m", "shift"])
+        run(["wtype", "done"])
+        time.sleep(0.25)
+        shot("13_multiline_prompt.png")
+        run(["wtype", "-k", "Return"])
+        time.sleep(0.6)
+        shot("13_multiline_ran.png")
+
+        # Verify Edit Prompt in $EDITOR (`Esc` -> `v` opens auto-closing editor tab and loads edits back)
+        run(["wtype", "echo from_prompt"])
+        time.sleep(0.2)
+        run(["wtype", "-k", "Escape"])
+        time.sleep(0.15)
+        run(["wtype", "v"])
+        edit_tab_seen = False
+        for _ in range(15):
+            time.sleep(0.2)
+            ls_ed = json.loads(run(["herdr-app", "ls"]).stdout)
+            if any(
+                t.get("name") == "edit prompt"
+                for s in ls_ed.get("spaces", [])
+                for t in s.get("tabs", [])
+            ):
+                edit_tab_seen = True
+                break
+        check(edit_tab_seen, "Esc+v opened auto-closing 'edit prompt' tab in $EDITOR")
+        if edit_tab_seen:
+            time.sleep(0.6)
+            run(["wtype", "o"])
+            time.sleep(0.15)
+            run(["wtype", "echo from_editor"])
+            time.sleep(0.15)
+            run(["wtype", "-k", "Escape"])
+            time.sleep(0.15)
+            run(["wtype", ":wq"])
+            run(["wtype", "-k", "Return"])
+            edit_tab_closed = False
+            for _ in range(15):
+                time.sleep(0.2)
+                ls_ed = json.loads(run(["herdr-app", "ls"]).stdout)
+                if not any(
+                    t.get("name") == "edit prompt"
+                    for s in ls_ed.get("spaces", [])
+                    for t in s.get("tabs", [])
+                ):
+                    edit_tab_closed = True
+                    break
+            check(edit_tab_closed, "'edit prompt' tab auto-closed after :wq")
+            time.sleep(0.6)
+            ls_after_ed = json.loads(run(["herdr-app", "ls"]).stdout)
+            active_tab_after_ed = next(
+                (t.get("id") for s in ls_after_ed.get("spaces", []) if s.get("active") for t in s.get("tabs", []) if t.get("active")),
+                None,
+            )
+            check(active_tab_after_ed == t1, f"returned to origin tab reg-1 after $EDITOR close (got={active_tab_after_ed}, want={t1})")
+            shot("14_edit_in_editor_returned.png")
+            run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+            time.sleep(0.15)
+
         run([BIN, "exec", "--terminal", tid1, "--text", "echo 'building...' && sleep 2.5"], check=True)
         time.sleep(1.3)
         shot("13_heap_running_cmd.png")
