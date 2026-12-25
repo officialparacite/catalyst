@@ -433,6 +433,30 @@ def run_visual(shots_dir):
         run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
         time.sleep(0.2)
 
+        # Live test standard terminal chords: Ctrl+H (BS), Ctrl+A, Ctrl+F, Ctrl+D, Ctrl+E, Ctrl+W, Ctrl+Y, Ctrl+[
+        run(["wtype", "echo xchords_bad"])
+        time.sleep(0.15)
+        for _ in range(4):
+            run(["wtype", "-M", "ctrl", "-k", "h", "-m", "ctrl"])
+        run(["wtype", "-M", "ctrl", "-k", "a", "-m", "ctrl"])
+        for _ in range(5):
+            run(["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"])
+        run(["wtype", "-M", "ctrl", "-k", "d", "-m", "ctrl"])
+        run(["wtype", "-M", "ctrl", "-k", "e", "-m", "ctrl"])
+        run(["wtype", "-M", "ctrl", "-k", "w", "-m", "ctrl"])
+        run(["wtype", "-M", "ctrl", "-k", "y", "-m", "ctrl"])
+        time.sleep(0.15)
+        run(["wtype", "-M", "ctrl", "-k", "bracketleft", "-m", "ctrl"])
+        time.sleep(0.15)
+        run(["wtype", "yy"])
+        time.sleep(0.2)
+        chord_clip = run(["wl-paste", "-n"]).stdout
+        check(chord_clip == "echo chords", f"live terminal chords (^H/^A/^F/^D/^E/^W/^Y/^[) -> {chord_clip!r}")
+        run(["wtype", "i"])
+        time.sleep(0.1)
+        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        time.sleep(0.2)
+
         print("\n=== VISUAL 7: ^b t CLASSIC TOGGLE & RESTORE ===")
         run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
         time.sleep(0.2)
