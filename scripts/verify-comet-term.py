@@ -148,6 +148,18 @@ def run_backend():
         check(hjson.get("kind") == "history" and isinstance(hjson.get("items"), list),
               f"history('git') -> {len(hjson.get('items', []))} matches")
 
+        # Verify `--json` as an option VALUE is never stripped globally
+        rf_j = subprocess.run([BIN, "files", "--cwd", REPO_ROOT, "--query", "--json", "--limit", "5"],
+                              capture_output=True, text=True, timeout=5)
+        fj_json = json.loads(rf_j.stdout) if rf_j.returncode == 0 and rf_j.stdout.strip() else {}
+        rh_j = subprocess.run([BIN, "history", "--terminal", tid, "--query", "--json", "--limit", "5"],
+                              capture_output=True, text=True, timeout=5)
+        hj_json = json.loads(rh_j.stdout) if rh_j.returncode == 0 and rh_j.stdout.strip() else {}
+        check(
+            fj_json.get("kind") == "files" and hj_json.get("kind") == "history",
+            f"options with literal --json value parsed cleanly (files={fj_json.get('kind')}, history={hj_json.get('kind')})",
+        )
+
         print("\n=== BACKEND 3: SAFE COMMANDS (ALL NATIVE COLORED ANSI) ===")
         for cmd, min_lines in [
             ("ls", 5),
@@ -336,6 +348,22 @@ def run_backend():
         subprocess.run([BIN, "block-pipe-clear", "--terminal", tid, "--id", str(b_big["id"]), "--all"], check=True, capture_output=True, timeout=4)
         b_rst = next((x for x in blocks().get("blocks", []) if x["id"] == b_big["id"]), {})
         check(b_rst.get("pipe_stage", 0) == 0 and b_rst.get("pipe_total", 0) == 0, f"block-pipe-clear --all reset chain (got={b_rst.get('pipe_stage', 0)}/{b_rst.get('pipe_total', 0)})")
+
+        # Verify backgrounded child holding stdout/stderr open does NOT hang block-pipe past timeout
+        t_bg0 = time.time()
+        bg_r = subprocess.run(
+            [BIN, "block-pipe", "--terminal", tid, "--id", str(b_big["id"]), "--cmd", "sleep 30 & echo bg_pipe_ok"],
+            capture_output=True, text=True, timeout=5,
+        )
+        bg_dt = time.time() - t_bg0
+        bg_ans = json.loads(bg_r.stdout) if bg_r.returncode == 0 and bg_r.stdout.strip() else {}
+        b_bg = next((x for x in blocks().get("blocks", []) if x["id"] == b_big["id"]), {})
+        bg_txt = "".join(s["text"] for l in b_bg.get("body", {}).get("lines", []) for s in l.get("spans", [])).strip()
+        check(
+            bg_ans.get("kind") == "pipe_stage" and bg_dt < 2.5 and "bg_pipe_ok" in bg_txt,
+            f"block-pipe background child did not hang ({bg_dt:.2f}s, out={bg_txt!r})",
+        )
+        subprocess.run([BIN, "block-pipe-clear", "--terminal", tid, "--id", str(b_big["id"]), "--all"], check=True, capture_output=True, timeout=4)
 
         run_cmd("clear")
         time.sleep(0.15)
@@ -791,15 +819,37 @@ def run_visual(shots_dir, use_os_keys=False):
             send_key("ctrl-c")
             time.sleep(0.15)
 
-        # Verify Phase 2: Pure-vim Block Mode (Esc+K, gg/G, v+y yank, / live regex filter, | pipe chaining, H/L)
+        # Verify multi-line Normal-mode `dd` deletes only the current line (never the whole prompt)
+        send_text("echo keep_line_1")
+        send_key("shift-enter")
+        send_text("echo drop_line_2")
+        time.sleep(0.15)
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("dd")
+        time.sleep(0.15)
+        send_text("yy")
+        time.sleep(0.2)
+        ml_dd_clip = run(["wl-paste", "--no-newline"]).stdout
+        check(ml_dd_clip == "echo keep_line_1", f"multi-line Normal-mode dd deleted only line 2 (remaining={ml_dd_clip!r})")
+        send_text("i")
+        time.sleep(0.1)
+        send_key("ctrl-c")
+        time.sleep(0.15)
+
+        # Deterministic output block for Block Mode filter / pipe / Tab-guard tests
+        run([BIN, "exec", "--terminal", tid1, "--text", "printf 'alpha_10\\nbeta_20\\ngamma_none\\ndelta_30\\n'"], check=True)
+        time.sleep(0.55)
+
+        # Verify Phase 2: Pure-vim Block Mode (Esc+K, gg/G, v+y yank, Tab guard, /\d+/ -> rg pipe chain, H/L)
         send_key("escape")
         time.sleep(0.15)
         send_text("K")
         time.sleep(0.25)
-        for _ in range(3):
-            send_text("K")
-            time.sleep(0.18)
         shot("16_block_mode_focused.png")
+        # Pressing Tab inside Block Mode must NOT leak into the hidden prompt
+        send_key("tab")
+        time.sleep(0.25)
         send_text("gg")
         time.sleep(0.2)
         send_text("v")
@@ -810,10 +860,10 @@ def run_visual(shots_dir, use_os_keys=False):
         send_text("y")
         time.sleep(0.25)
         bm_clip = run(["wl-paste", "--no-newline"]).stdout
-        check(len(bm_clip.splitlines()) == 2, f"Block Mode v+j+y yanked 2 lines to clipboard (got={bm_clip!r})")
+        check(len(bm_clip.splitlines()) == 2 and bm_clip.startswith("alpha_10"), f"Block Mode v+j+y yanked 2 deterministic lines (got={bm_clip!r})")
         send_text("/")
         time.sleep(0.15)
-        send_text("watch|render")
+        send_text(r"\d+")
         time.sleep(0.25)
         send_key("enter")
         time.sleep(0.25)
@@ -825,22 +875,21 @@ def run_visual(shots_dir, use_os_keys=False):
         send_text("y")
         time.sleep(0.25)
         flt_clip = run(["wl-paste", "--no-newline"]).stdout
-        check("render" in flt_clip and "\n" not in flt_clip, f"filtered Block Mode Space+y stayed in Block Mode & yanked matching line (got={flt_clip!r})")
-        # Keep `/watch|render` active (5 lines) and press `|` directly (`wc -l`):
-        # verifies Option B — filter becomes Stage 1 (`grep -iE -- 'watch|render'`), `wc -l` becomes Stage 2 (`5`)!
+        check(flt_clip == "alpha_10", f"filtered Block Mode /\\d+/ Space+y yanked matching line (got={flt_clip!r})")
+        # Keep `/\d+/` active (3 lines) and press `|` directly (`wc -l`):
+        # verifies JS regex `\d+` promoted to `rg` Stage 1 & piped into `wc -l` Stage 2 (`3`)!
         send_text("|")
         time.sleep(0.15)
         send_text("wc -l")
         time.sleep(0.15)
         send_key("enter")
         time.sleep(0.75)
-        # Yank line 1 (should be '5' — the count of the 5 filtered lines, NOT all 45!)
         send_text("y")
         time.sleep(0.25)
         pipe_cnt_clip = run(["wl-paste", "--no-newline"]).stdout.strip()
-        check(pipe_cnt_clip == "5", f"active /watch|render filter promoted to Stage 1 & piped into wc -l (got={pipe_cnt_clip!r}, want='5')")
+        check(pipe_cnt_clip == "3", f"active /\\d+/ filter promoted to rg Stage 1 & piped into wc -l (got={pipe_cnt_clip!r}, want='3')")
         shot("17_pipe_chain_stage2.png")
-        # Step back with H to Stage 1/2 (`grep -iE -- 'watch|render'`), verify filter stage preserved in history!
+        # Step back with H to Stage 1/2 (`rg --color=never -i -- '\d+'`), verify filter stage preserved in history!
         send_text("H")
         time.sleep(0.35)
         shot("17b_pipe_chain_stage1_H.png")
@@ -851,6 +900,19 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(0.35)
         send_text("q")
         time.sleep(0.2)
+        # Confirm hidden prompt remained clean (Tab inside Block Mode did not mutate it)
+        send_text("echo tab_guard_ok")
+        time.sleep(0.15)
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("yy")
+        time.sleep(0.2)
+        tg_clip = run(["wl-paste", "--no-newline"]).stdout
+        check(tg_clip == "echo tab_guard_ok", f"Tab in Block Mode did not leak to hidden prompt (got={tg_clip!r})")
+        send_text("i")
+        time.sleep(0.1)
+        send_key("ctrl-c")
+        time.sleep(0.15)
 
         # Verify ^b ? keymaps modal opens with COMET-TERM section
         if use_os_keys:
