@@ -299,6 +299,44 @@ def run_backend():
                 except OSError:
                     pass
         check(exp_ok, "block-output exports full spooled log (HEAD + TAIL)")
+
+        # Pipe stage chaining (`block-pipe` -> `block-pipe-step` H/L -> branch -> `block-pipe-clear` x/c)
+        # Verify on the huge 676 KiB spooled block so Stage 1 proves full spooled log piping!
+        p1_r = subprocess.run([BIN, "block-pipe", "--terminal", tid, "--id", str(b_big["id"]), "--cmd", "grep -E 'HEAD_SPOOL|TAIL_SPOOL'"], capture_output=True, text=True, timeout=8)
+        p1 = json.loads(p1_r.stdout) if p1_r.returncode == 0 and p1_r.stdout.strip() else {}
+        p2_r = subprocess.run([BIN, "block-pipe", "--terminal", tid, "--id", str(b_big["id"]), "--cmd", "wc -l"], capture_output=True, text=True, timeout=8)
+        p2 = json.loads(p2_r.stdout) if p2_r.returncode == 0 and p2_r.stdout.strip() else {}
+        fr_p2 = blocks()
+        b_p2 = next((x for x in fr_p2.get("blocks", []) if x["id"] == b_big["id"]), {})
+        p2_txt = "".join(s["text"] for l in b_p2.get("body", {}).get("lines", []) for s in l.get("spans", [])).strip()
+        check(
+            p1.get("stage") == 1 and p2.get("stage") == 2 and p2.get("total") == 2 and p2_txt == "2",
+            f"block-pipe chained 2 stages over full spooled log (stage={b_p2.get('pipe_stage')}/{b_p2.get('pipe_total')}, out={p2_txt!r})",
+        )
+        # Step back (H -> 1/2), verify stage 1 lines restored, then step back to 0/2, then forward to 1/2, then drop (`x`) & reset (`c`)
+        subprocess.run([BIN, "block-pipe-step", "--terminal", tid, "--id", str(b_big["id"]), "--delta", "-1"], check=True, capture_output=True, timeout=4)
+        fr_p1 = blocks()
+        b_p1 = next((x for x in fr_p1.get("blocks", []) if x["id"] == b_big["id"]), {})
+        p1_lines = ["".join(s["text"] for s in l.get("spans", [])) for l in b_p1.get("body", {}).get("lines", [])]
+        check(
+            b_p1.get("pipe_stage") == 1 and b_p1.get("pipe_total") == 2 and p1_lines == ["HEAD_SPOOL_0001", "TAIL_SPOOL_9999"],
+            f"block-pipe-step H restored stage 1/2 (got={b_p1.get('pipe_stage')}/{b_p1.get('pipe_total')}, lines={p1_lines})",
+        )
+        # Branch from stage 1/2 with a new stage 2 (`head -n 1`) -> replaces `wc -l`
+        subprocess.run([BIN, "block-pipe", "--terminal", tid, "--id", str(b_big["id"]), "--cmd", "head -n 1"], check=True, capture_output=True, timeout=8)
+        b_br = next((x for x in blocks().get("blocks", []) if x["id"] == b_big["id"]), {})
+        br_txt = "".join(s["text"] for l in b_br.get("body", {}).get("lines", []) for s in l.get("spans", [])).strip()
+        check(
+            b_br.get("pipe_cmds") == ["grep -E 'HEAD_SPOOL|TAIL_SPOOL'", "head -n 1"] and br_txt == "HEAD_SPOOL_0001",
+            f"block-pipe branched cleanly from stage 1/2 (cmds={b_br.get('pipe_cmds')}, out={br_txt!r})",
+        )
+        subprocess.run([BIN, "block-pipe-clear", "--terminal", tid, "--id", str(b_big["id"])], check=True, capture_output=True, timeout=4)
+        b_drop = next((x for x in blocks().get("blocks", []) if x["id"] == b_big["id"]), {})
+        check(b_drop.get("pipe_stage") == 1 and b_drop.get("pipe_total") == 1, f"block-pipe-clear dropped 1 stage (got={b_drop.get('pipe_stage')}/{b_drop.get('pipe_total')})")
+        subprocess.run([BIN, "block-pipe-clear", "--terminal", tid, "--id", str(b_big["id"]), "--all"], check=True, capture_output=True, timeout=4)
+        b_rst = next((x for x in blocks().get("blocks", []) if x["id"] == b_big["id"]), {})
+        check(b_rst.get("pipe_stage", 0) == 0 and b_rst.get("pipe_total", 0) == 0, f"block-pipe-clear --all reset chain (got={b_rst.get('pipe_stage', 0)}/{b_rst.get('pipe_total', 0)})")
+
         run_cmd("clear")
         time.sleep(0.15)
         check(blocks().get("total_blocks") == 0, f"clear -> total_blocks={blocks().get('total_blocks')}")
@@ -720,9 +758,31 @@ def run_visual(shots_dir):
         time.sleep(0.25)
         flt_clip = run(["wl-paste", "--no-newline"]).stdout
         check("render" in flt_clip and "\n" not in flt_clip, f"filtered Block Mode Space+y stayed in Block Mode & yanked matching line (got={flt_clip!r})")
-        # Clear filter (`c`) and return to prompt (`q`)
+        # Clear filter (`c`), then test `|` pipe stage chaining + H/L time-travel + r reuse!
         run(["wtype", "c"])
         time.sleep(0.2)
+        run(["wtype", "|"])
+        time.sleep(0.15)
+        run(["wtype", "grep watch"])
+        time.sleep(0.15)
+        run(["wtype", "-k", "Return"])
+        time.sleep(0.55)
+        run(["wtype", "|"])
+        time.sleep(0.15)
+        run(["wtype", "wc -l"])
+        time.sleep(0.15)
+        run(["wtype", "-k", "Return"])
+        time.sleep(0.55)
+        shot("17_pipe_chain_stage2.png")
+        # Step back with H to stage 1/2 (`grep watch`), verify visual before/after!
+        run(["wtype", "H"])
+        time.sleep(0.35)
+        shot("17b_pipe_chain_stage1_H.png")
+        # Step forward with L back to 2/2, then reset chain (`c`) and exit Block Mode (`q`)
+        run(["wtype", "L"])
+        time.sleep(0.3)
+        run(["wtype", "c"])
+        time.sleep(0.35)
         run(["wtype", "q"])
         time.sleep(0.2)
 
