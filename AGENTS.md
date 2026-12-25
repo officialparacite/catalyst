@@ -17,7 +17,7 @@ This guide captures the rules, verification gates, and hard-won pitfalls for wor
 
 1. **No destructive shell tests:** When auditing user history commands (`~/.bash_history`), NEVER run `rm`, `mv`, or mutating writes on real project or home files. Use read-only commands or `/tmp` only.
 2. **No silent `sudo`:** Never run `sudo` commands on the user's behalf; prepare the exact command for the user if a root step is needed.
-3. **Protect the active agent tab during live Herdr tests:** Always open a temporary test tab, close it in a `finally:` block, clear its temporary `comet-core` blocks, and restore focus to the active agent pane (`herdr-app do agent.focus --terminal <id>`).
+3. **Protect the active agent tab and NEVER inject global `wtype` keys into other apps:** Default visual tests run **100% over isolated Herdr IPC** (`comet-term.ipc`, `ram.term`, `ram.keys`, `hc keys`/`send`) with zero window focus stealing and zero global `wtype`. If `--os-keys` is ever used, `verify-comet-term.py` MUST verify `hyprctl activewindow -j` is Herdr before every `wtype` call and abort immediately if focus leaves Herdr. Always open temporary test tabs, close them in `finally:`, clear temporary `comet-core` blocks, and restore focus to the active agent pane (`herdr-app do agent.focus --terminal <id>`).
 4. **Never leave scratch artifacts in the repo:** Keep screenshots and temporary scripts in your scratch directory, never inside `/home/paracite/Projects/catalyst`.
 
 ---

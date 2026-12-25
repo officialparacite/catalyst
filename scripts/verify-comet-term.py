@@ -358,7 +358,8 @@ def run_backend():
         subprocess.run([BIN, "clear-blocks", "--terminal", tid], capture_output=True)
 
 
-def run_visual(shots_dir):
+def run_visual(shots_dir, use_os_keys=False):
+    import base64
     os.makedirs(shots_dir, exist_ok=True)
     env = os.environ.copy()
     hypr_dirs = glob.glob(f"/run/user/{os.getuid()}/hypr/*")
@@ -367,6 +368,51 @@ def run_visual(shots_dir):
 
     def run(cmd, check=False):
         return subprocess.run(cmd, capture_output=True, text=True, check=check, env=env)
+
+    def assert_herdr_active():
+        """Hard safety guard: refuse to ever send global wtype keys unless Herdr is active."""
+        aw_raw = run(["hyprctl", "activewindow", "-j"]).stdout.strip()
+        aw = json.loads(aw_raw) if aw_raw.startswith("{") else {}
+        cls = str(aw.get("class", "")).lower()
+        if "herdr" not in cls:
+            raise RuntimeError(
+                f"SAFETY ABORT: Hyprland active window is {cls!r} (title={aw.get('title')!r}), NOT Herdr — refusing to send wtype keys!"
+            )
+
+    def safe_wtype(*args):
+        assert_herdr_active()
+        return run(["wtype", *args])
+
+    def ipc_cmd(payload):
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+        return run(["herdr-app", "do", f"comet-term.ipc:{b64}"], check=True)
+
+    def send_text(text):
+        if use_os_keys:
+            safe_wtype(text)
+        else:
+            ipc_cmd({"op": "type", "text": text})
+
+    def send_key(ks):
+        if use_os_keys:
+            kmap = {
+                "tab": ["-k", "Tab"],
+                "shift-tab": ["-M", "shift", "-k", "Tab", "-m", "shift"],
+                "enter": ["-k", "Return"],
+                "shift-enter": ["-M", "shift", "-k", "Return", "-m", "shift"],
+                "escape": ["-k", "Escape"],
+                "space": ["-k", "space"],
+                "ctrl-[": ["-M", "ctrl", "-k", "bracketleft", "-m", "ctrl"],
+            }
+            if ks in kmap:
+                safe_wtype(*kmap[ks])
+            elif ks.startswith("ctrl-") and len(ks) == 6:
+                safe_wtype("-M", "ctrl", "-k", ks[-1], "-m", "ctrl")
+            else:
+                safe_wtype(ks)
+        else:
+            ipc_cmd({"op": "key", "keystroke": ks})
 
     def shot(name):
         p = os.path.join(shots_dir, name)
@@ -391,14 +437,17 @@ def run_visual(shots_dir):
     orig_agent = init_st.get("agent")
     orig_tab = init_st.get("tab")
 
-    # Focus Herdr in Hyprland so wtype goes strictly to Herdr
-    cl_raw = run(["hyprctl", "clients", "-j"]).stdout.strip()
-    clients = json.loads(cl_raw) if cl_raw.startswith("[") else []
-    for c in clients:
-        if "herdr" in str(c.get("class", "")).lower():
-            run(["hyprctl", "dispatch", "focuswindow", f"address:{c['address']}"])
-            time.sleep(0.3)
-            break
+    # Only touch Hyprland window focus if --os-keys was explicitly requested;
+    # default mode uses 100% isolated Herdr IPC (never steals focus or sends wtype).
+    if use_os_keys:
+        cl_raw = run(["hyprctl", "clients", "-j"]).stdout.strip()
+        clients = json.loads(cl_raw) if cl_raw.startswith("[") else []
+        for c in clients:
+            if "herdr" in str(c.get("class", "")).lower():
+                run(["hyprctl", "dispatch", "focuswindow", f"address:{c['address']}"])
+                time.sleep(0.3)
+                break
+        assert_herdr_active()
 
     fails = []
 
@@ -410,7 +459,7 @@ def run_visual(shots_dir):
     tabs_to_close = []
     tids_to_clear = []
     try:
-        print("\n=== VISUAL 1: EMPTY STATE (NO 'TERMINAL READY', NO 'N cmds') ===")
+        print(f"\n=== VISUAL 1: EMPTY STATE (mode={'OS-KEYS (guarded)' if use_os_keys else 'ISOLATED HERDR IPC'}) ===")
         run(["herdr-app", "do", "tab.new", "--folder", REPO_ROOT, "--name", "reg-1"], check=True)
         time.sleep(1.4)
         t1, tid1 = get_active_herdr_term()
@@ -426,7 +475,7 @@ def run_visual(shots_dir):
         shot("02_ansi_blocks_icons.png")
 
         print("\n=== VISUAL 3: TAB & SHIFT+TAB COMPLETION + DRAFT ACROSS TABS ===")
-        run(["wtype", "ls --"])
+        send_text("ls --")
         time.sleep(0.2)
         # Switch to a second tab and back to verify draft persistence
         run(["herdr-app", "do", "tab.new", "--folder", REPO_ROOT, "--name", "reg-2"], check=True)
@@ -436,95 +485,99 @@ def run_visual(shots_dir):
         tids_to_clear.append(tid2)
         run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
         time.sleep(0.45)
-        run(["wtype", "-k", "Tab"])
+        send_key("tab")
         time.sleep(0.55)
-        run(["wtype", "-k", "Tab"])
+        send_key("tab")
         time.sleep(0.2)
-        run(["wtype", "-k", "Tab"])
+        send_key("tab")
         time.sleep(0.2)
-        run(["wtype", "-M", "shift", "-k", "Tab", "-m", "shift"])
+        send_key("shift-tab")
         time.sleep(0.25)
         shot("03_tab_shifttab_draft.png")
-        run(["wtype", "-k", "Escape"])
+        send_key("escape")
         time.sleep(0.15)
-        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        send_key("ctrl-c")
         time.sleep(0.2)
 
         print("\n=== VISUAL 4: CTRL+T FUZZY FILES ===")
-        run(["wtype", "-M", "ctrl", "-k", "t", "-m", "ctrl"])
+        send_key("ctrl-t")
         time.sleep(0.4)
-        run(["wtype", "shell.rs"])
+        send_text("shell.rs")
         time.sleep(0.4)
         shot("04_ctrl_t_files.png")
-        run(["wtype", "-k", "Return"])
+        send_key("enter")
         time.sleep(0.25)
         shot("04b_ctrl_t_inserted.png")
-        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        send_key("ctrl-c")
         time.sleep(0.2)
 
         print("\n=== VISUAL 5: CTRL+R FUZZY HISTORY ===")
-        run(["wtype", "-M", "ctrl", "-k", "r", "-m", "ctrl"])
+        send_key("ctrl-r")
         time.sleep(0.35)
-        run(["wtype", "git"])
+        send_text("git")
         time.sleep(0.45)
         shot("05_ctrl_r_filtered.png")
-        run(["wtype", "-k", "Return"])
+        send_key("enter")
         time.sleep(0.25)
         shot("05b_ctrl_r_loaded.png")
-        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        send_key("ctrl-c")
         time.sleep(0.2)
 
         print("\n=== VISUAL 6: ZSH VI-MODE + NATIVE GPUI CLIPBOARD YANK ===")
         sentinel = "echo vi_clip_ok_987"
-        run(["wtype", sentinel])
+        send_text(sentinel)
         time.sleep(0.2)
-        # Enter normal mode with Esc, yank whole line with yy (tests cx.write_to_clipboard!)
-        run(["wtype", "-k", "Escape"])
+        send_key("escape")
         time.sleep(0.2)
-        run(["wtype", "yy"])
+        send_text("yy")
         time.sleep(0.25)
         shot("06_vi_normal_yank.png")
         clip = run(["wl-paste", "-n"]).stdout
-        check(clip == sentinel, f"vi `yy` wrote to clipboard via cx.write_to_clipboard (got={clip!r})")
-        # Return to insert mode & clear
-        run(["wtype", "i"])
+        check(clip == sentinel, f"vi `yy` wrote to clipboard (got={clip!r})")
+        send_text("i")
         time.sleep(0.15)
-        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        send_key("ctrl-c")
         time.sleep(0.2)
 
         # Live test standard terminal chords: Ctrl+H (BS), Ctrl+A, Ctrl+F, Ctrl+D, Ctrl+E, Ctrl+W, Ctrl+Y, Ctrl+[
-        run(["wtype", "echo xchords_bad"])
+        send_text("echo xchords_bad")
         time.sleep(0.15)
         for _ in range(4):
-            run(["wtype", "-M", "ctrl", "-k", "h", "-m", "ctrl"])
-        run(["wtype", "-M", "ctrl", "-k", "a", "-m", "ctrl"])
+            send_key("ctrl-h")
+        send_key("ctrl-a")
         for _ in range(5):
-            run(["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"])
-        run(["wtype", "-M", "ctrl", "-k", "d", "-m", "ctrl"])
-        run(["wtype", "-M", "ctrl", "-k", "e", "-m", "ctrl"])
-        run(["wtype", "-M", "ctrl", "-k", "w", "-m", "ctrl"])
-        run(["wtype", "-M", "ctrl", "-k", "y", "-m", "ctrl"])
+            send_key("ctrl-f")
+        send_key("ctrl-d")
+        send_key("ctrl-e")
+        send_key("ctrl-w")
+        send_key("ctrl-y")
         time.sleep(0.15)
-        run(["wtype", "-M", "ctrl", "-k", "bracketleft", "-m", "ctrl"])
+        send_key("ctrl-[")
         time.sleep(0.15)
-        run(["wtype", "yy"])
+        send_text("yy")
         time.sleep(0.2)
         chord_clip = run(["wl-paste", "-n"]).stdout
         check(chord_clip == "echo chords", f"live terminal chords (^H/^A/^F/^D/^E/^W/^Y/^[) -> {chord_clip!r}")
-        run(["wtype", "i"])
+        send_text("i")
         time.sleep(0.1)
-        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        send_key("ctrl-c")
         time.sleep(0.2)
 
         print("\n=== VISUAL 7: ^b t CLASSIC TOGGLE & RESTORE ===")
-        run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
-        time.sleep(0.2)
-        run(["wtype", "t"])
+        if use_os_keys:
+            send_key("ctrl-b")
+            time.sleep(0.2)
+            send_text("t")
+        else:
+            run(["herdr-app", "do", "ram.term"], check=True)
         time.sleep(0.5)
         shot("07_classic_toggle.png")
-        run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
-        time.sleep(0.2)
-        run(["wtype", "t"])
+        if use_os_keys:
+            send_key("ctrl-b")
+            time.sleep(0.2)
+            send_text("t")
+        else:
+            run(["herdr-app", "do", "ram.term"], check=True)
         time.sleep(0.5)
         shot("07b_modern_restored.png")
 
@@ -532,38 +585,43 @@ def run_visual(shots_dir):
         run([BIN, "exec", "--terminal", tid1, "--text", "zi"])
         time.sleep(0.95)
         shot("08_zi_tui.png")
-        run(["wtype", "-k", "Escape"])
+        if use_os_keys:
+            send_key("escape")
+        else:
+            run(["hc", "keys", tid1, "esc"], check=True)
         time.sleep(0.75)
 
         run([BIN, "exec", "--terminal", tid1, "--text", "ff"])
         time.sleep(0.95)
         shot("09_ff_tui.png")
-        run(["wtype", "-k", "Escape"])
+        if use_os_keys:
+            send_key("escape")
+        else:
+            run(["hc", "keys", tid1, "esc"], check=True)
         time.sleep(0.75)
         shot("09b_after_ff.png")
 
         print("\n=== VISUAL 9: MULTIPLE MODERN TABS + SPLIT-SCREEN & UNSPLIT ===")
-        # Switch to reg-2, run distinct commands, verify isolated modern terminal per tab
         run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
         time.sleep(0.6)
         run([BIN, "exec", "--terminal", tid2, "--text", "echo 'TAB_2_ISOLATED' && pwd"])
         time.sleep(0.5)
         shot("10_tab2_isolated_modern.png")
 
-        # Switch back to reg-1 and verify reg-1 still shows its own blocks
         run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
         time.sleep(0.5)
         shot("10b_tab1_isolated_modern.png")
 
-        # Split reg-2 right directly from modern view (`^b v`!)
         run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
         time.sleep(0.5)
-        run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
-        time.sleep(0.2)
-        run(["wtype", "v"])
+        if use_os_keys:
+            send_key("ctrl-b")
+            time.sleep(0.2)
+            send_text("v")
+        else:
+            run(["herdr-app", "do", "pane.split", "--direction", "right"], check=True)
         time.sleep(1.1)
 
-        # Verify reg-2 now has 2 panes side-by-side (not full-screen!)
         ls_after_split = json.loads(run(["herdr-app", "ls"]).stdout)
         t2_terms = []
         for sp in ls_after_split.get("spaces", []):
@@ -576,17 +634,14 @@ def run_visual(shots_dir):
                 tids_to_clear.append(tt["terminal"])
         shot("11_tab2_split_screen.png")
 
-        # While reg-2 is split, switching to reg-1 MUST still show reg-1 in modern view!
         run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
         time.sleep(0.5)
         shot("11b_tab1_modern_while_tab2_split.png")
 
-        # Switching back to reg-2 MUST still show reg-2 split!
         run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
         time.sleep(0.5)
         shot("11c_tab2_still_split.png")
 
-        # Close the second split pane -> reg-2 MUST auto-return to modern view!
         if len(t2_terms) == 2 and t2_terms[1].get("pane"):
             run(["herdr-app", "do", "pane.close", "--pane", t2_terms[1]["pane"]], check=True)
             time.sleep(0.8)
@@ -626,17 +681,16 @@ def run_visual(shots_dir):
                     sp_renamed = True
                     break
             check(sp_renamed, f"new space auto-named from first tab cd (got={got_sp_name!r})")
-            # Trigger Tab completion & cycle onto the first space-containing filename
-            run(["wtype", "ls "])
+            send_text("ls ")
             time.sleep(0.2)
-            run(["wtype", "-k", "Tab"])
+            send_key("tab")
             time.sleep(0.6)
-            run(["wtype", "-k", "Tab"])
+            send_key("tab")
             time.sleep(0.3)
             shot("12_tab_spaces_and_space_name.png")
-            run(["wtype", "-k", "Escape"])
+            send_key("escape")
             time.sleep(0.15)
-            run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+            send_key("ctrl-c")
             time.sleep(0.15)
         finally:
             if sp_new_tid:
@@ -644,58 +698,74 @@ def run_visual(shots_dir):
                 time.sleep(0.55)
             shutil.rmtree(sp_tmp_root, ignore_errors=True)
 
-        print("\n=== VISUAL 11: HEAP SHOWS RUNNING COMMAND (NOT IDLE COMET-CORE) ===")
+        print("\n=== VISUAL 11: GHOST TEXT, MULTILINE, $EDITOR, BLOCK MODE, FILTER, PIPE & HEAP ===")
         run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
         time.sleep(0.4)
-        # Verify Phase 1 UI: ghost-text autosuggestion (`Ctrl+E`/`Ctrl+F`) + multi-line prompt (`Shift+Enter`)
-        run(["wtype", "find com"])
+        send_text("find com")
         time.sleep(0.3)
         shot("13_ghost_text.png")
-        run(["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"])
+        send_key("ctrl-f")
         time.sleep(0.15)
-        run(["wtype", "-M", "ctrl", "-k", "e", "-m", "ctrl"])
+        send_key("ctrl-e")
         time.sleep(0.15)
-        run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        send_key("ctrl-c")
         time.sleep(0.15)
-        run(["wtype", "for i in 1 2 3; do"])
-        run(["wtype", "-M", "shift", "-k", "Return", "-m", "shift"])
-        run(["wtype", "  echo \"line_$i\""])
-        run(["wtype", "-M", "shift", "-k", "Return", "-m", "shift"])
-        run(["wtype", "done"])
+        send_text("for i in 1 2 3; do")
+        send_key("shift-enter")
+        send_text("  echo \"line_$i\"")
+        send_key("shift-enter")
+        send_text("done")
         time.sleep(0.25)
         shot("13_multiline_prompt.png")
-        run(["wtype", "-k", "Return"])
+        send_key("enter")
         time.sleep(0.6)
         shot("13_multiline_ran.png")
 
         # Verify Edit Prompt in $EDITOR (`Esc` -> `v` opens auto-closing editor tab and loads edits back)
-        run(["wtype", "echo from_prompt"])
+        send_text("echo from_prompt")
         time.sleep(0.2)
-        run(["wtype", "-k", "Escape"])
+        send_key("escape")
         time.sleep(0.15)
-        run(["wtype", "v"])
+        send_text("v")
         edit_tab_seen = False
+        ed_tid = None
+        ed_tab_id = None
         for _ in range(15):
             time.sleep(0.2)
             ls_ed = json.loads(run(["herdr-app", "ls"]).stdout)
-            if any(
-                t.get("name") == "edit prompt"
-                for s in ls_ed.get("spaces", [])
-                for t in s.get("tabs", [])
-            ):
-                edit_tab_seen = True
+            for s in ls_ed.get("spaces", []):
+                for t in s.get("tabs", []):
+                    if t.get("name") == "edit prompt":
+                        edit_tab_seen = True
+                        ed_tab_id = t.get("id")
+                        for tm in t.get("terminals", []):
+                            if tm.get("terminal"):
+                                ed_tid = tm["terminal"]
+                        break
+            if edit_tab_seen:
                 break
         check(edit_tab_seen, "Esc+v opened auto-closing 'edit prompt' tab in $EDITOR")
         if edit_tab_seen:
             time.sleep(0.6)
-            run(["wtype", "o"])
-            time.sleep(0.15)
-            run(["wtype", "echo from_editor"])
-            time.sleep(0.15)
-            run(["wtype", "-k", "Escape"])
-            time.sleep(0.15)
-            run(["wtype", ":wq"])
-            run(["wtype", "-k", "Return"])
+            if use_os_keys or not ed_tid:
+                send_text("o")
+                time.sleep(0.15)
+                send_text("echo from_editor")
+                time.sleep(0.15)
+                send_key("escape")
+                time.sleep(0.15)
+                send_text(":wq")
+                send_key("enter")
+            else:
+                run(["hc", "keys", ed_tid, "o"], check=True)
+                time.sleep(0.15)
+                run(["hc", "send", ed_tid, "echo from_editor"], check=True)
+                time.sleep(0.15)
+                run(["hc", "keys", ed_tid, "esc"], check=True)
+                time.sleep(0.2)
+                run(["herdr-app", "do", "terminal.send_key", "--terminal", ed_tid, "--keys", "shift-z"], check=True)
+                time.sleep(0.1)
+                run(["herdr-app", "do", "terminal.send_key", "--terminal", ed_tid, "--keys", "shift-z"], check=True)
             edit_tab_closed = False
             for _ in range(15):
                 time.sleep(0.2)
@@ -707,6 +777,8 @@ def run_visual(shots_dir):
                 ):
                     edit_tab_closed = True
                     break
+            if not edit_tab_closed and ed_tab_id:
+                tabs_to_close.append(ed_tab_id)
             check(edit_tab_closed, "'edit prompt' tab auto-closed after :wq")
             time.sleep(0.6)
             ls_after_ed = json.loads(run(["herdr-app", "ls"]).stdout)
@@ -716,83 +788,82 @@ def run_visual(shots_dir):
             )
             check(active_tab_after_ed == t1, f"returned to origin tab reg-1 after $EDITOR close (got={active_tab_after_ed}, want={t1})")
             shot("14_edit_in_editor_returned.png")
-            run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+            send_key("ctrl-c")
             time.sleep(0.15)
 
-        # Verify Phase 2: Pure-vim Block Mode (Esc+K, gg/G, v+y yank, / live regex filter, K/J, r reuse)
-        run(["wtype", "-k", "Escape"])
+        # Verify Phase 2: Pure-vim Block Mode (Esc+K, gg/G, v+y yank, / live regex filter, | pipe chaining, H/L)
+        send_key("escape")
         time.sleep(0.15)
-        run(["wtype", "K"])
+        send_text("K")
         time.sleep(0.25)
-        # Step up to the big `find` block (K x3: multiline -> ff -> zi -> find)
         for _ in range(3):
-            run(["wtype", "K"])
+            send_text("K")
             time.sleep(0.18)
         shot("16_block_mode_focused.png")
-        # Jump to first line (gg), select 2 lines with v + j, yank with y -> verify clipboard!
-        run(["wtype", "gg"])
+        send_text("gg")
         time.sleep(0.2)
-        run(["wtype", "v"])
+        send_text("v")
         time.sleep(0.15)
-        run(["wtype", "j"])
+        send_text("j")
         time.sleep(0.2)
         shot("16b_block_mode_visual.png")
-        run(["wtype", "y"])
+        send_text("y")
         time.sleep(0.25)
         bm_clip = run(["wl-paste", "--no-newline"]).stdout
         check(len(bm_clip.splitlines()) == 2, f"Block Mode v+j+y yanked 2 lines to clipboard (got={bm_clip!r})")
-        # Per-block live regex filter (`/watch|render`) -> non-matching lines disappear & stay in Block Mode!
-        run(["wtype", "/"])
+        send_text("/")
         time.sleep(0.15)
-        run(["wtype", "watch|render"])
+        send_text("watch|render")
         time.sleep(0.25)
-        run(["wtype", "-k", "Return"])
+        send_key("enter")
         time.sleep(0.25)
         shot("16c_block_mode_regex_filter.png")
-        # In filtered Block Mode: Space marks first line (after gg) + y yanks ONLY that filtered line!
-        run(["wtype", "gg"])
+        send_text("gg")
         time.sleep(0.15)
-        run(["wtype", "-k", "space"])
+        send_key("space")
         time.sleep(0.15)
-        run(["wtype", "y"])
+        send_text("y")
         time.sleep(0.25)
         flt_clip = run(["wl-paste", "--no-newline"]).stdout
         check("render" in flt_clip and "\n" not in flt_clip, f"filtered Block Mode Space+y stayed in Block Mode & yanked matching line (got={flt_clip!r})")
-        # Clear filter (`c`), then test `|` pipe stage chaining + H/L time-travel + r reuse!
-        run(["wtype", "c"])
+        send_text("c")
         time.sleep(0.2)
-        run(["wtype", "|"])
+        send_text("|")
         time.sleep(0.15)
-        run(["wtype", "grep watch"])
+        send_text("grep watch")
         time.sleep(0.15)
-        run(["wtype", "-k", "Return"])
+        send_key("enter")
         time.sleep(0.55)
-        run(["wtype", "|"])
+        send_text("|")
         time.sleep(0.15)
-        run(["wtype", "wc -l"])
+        send_text("wc -l")
         time.sleep(0.15)
-        run(["wtype", "-k", "Return"])
+        send_key("enter")
         time.sleep(0.55)
         shot("17_pipe_chain_stage2.png")
-        # Step back with H to stage 1/2 (`grep watch`), verify visual before/after!
-        run(["wtype", "H"])
+        send_text("H")
         time.sleep(0.35)
         shot("17b_pipe_chain_stage1_H.png")
-        # Step forward with L back to 2/2, then reset chain (`c`) and exit Block Mode (`q`)
-        run(["wtype", "L"])
+        send_text("L")
         time.sleep(0.3)
-        run(["wtype", "c"])
+        send_text("c")
         time.sleep(0.35)
-        run(["wtype", "q"])
+        send_text("q")
         time.sleep(0.2)
 
         # Verify ^b ? keymaps modal opens with COMET-TERM section
-        run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
-        time.sleep(0.25)
-        run(["wtype", "?"])
+        if use_os_keys:
+            send_key("ctrl-b")
+            time.sleep(0.25)
+            send_text("?")
+        else:
+            run(["herdr-app", "do", "ram.keys"], check=True)
         time.sleep(0.45)
         shot("15_keymaps_comet_term.png")
-        run(["wtype", "-k", "Escape"])
+        if use_os_keys:
+            send_key("escape")
+        else:
+            run(["herdr-app", "do", "ram.keys-close"], check=True)
         time.sleep(0.25)
 
         run([BIN, "exec", "--terminal", tid1, "--text", "echo 'building...' && sleep 2.5"], check=True)
@@ -823,8 +894,9 @@ def run_visual(shots_dir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", action="store_true", help="Run Gate 3 backend PTY regression suite")
-    ap.add_argument("--visual", action="store_true", help="Run Gate 4 live Herdr visual regression suite")
+    ap.add_argument("--visual", action="store_true", help="Run Gate 4 live Herdr visual regression suite (isolated IPC by default)")
     ap.add_argument("--all", action="store_true", help="Run both backend and visual suites")
+    ap.add_argument("--os-keys", action="store_true", help="Use guarded Wayland wtype instead of isolated Herdr IPC (aborts immediately if focus leaves Herdr)")
     ap.add_argument("--shots-dir", default="/tmp/comet-term-shots", help="Directory for visual screenshots")
     args = ap.parse_args()
     if not (args.backend or args.visual or args.all):
@@ -834,7 +906,7 @@ def main():
     if args.all or args.backend:
         ok = run_backend() and ok
     if args.all or args.visual:
-        ok = run_visual(args.shots_dir) and ok
+        ok = run_visual(args.shots_dir, use_os_keys=args.os_keys) and ok
     sys.exit(0 if ok else 1)
 
 
