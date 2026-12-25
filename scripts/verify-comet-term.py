@@ -662,6 +662,15 @@ def run_visual(shots_dir):
             run(["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
             time.sleep(0.15)
 
+        # Verify ^b ? keymaps modal opens with COMET-TERM section
+        run(["wtype", "-M", "ctrl", "-k", "b", "-m", "ctrl"])
+        time.sleep(0.25)
+        run(["wtype", "?"])
+        time.sleep(0.45)
+        shot("15_keymaps_comet_term.png")
+        run(["wtype", "-k", "Escape"])
+        time.sleep(0.25)
+
         run([BIN, "exec", "--terminal", tid1, "--text", "echo 'building...' && sleep 2.5"], check=True)
         time.sleep(1.3)
         shot("13_heap_running_cmd.png")
