@@ -259,15 +259,24 @@ def run_backend():
         pw_back = blocks().get("mode") == "blocks"
         check(pw_tui and pw_back, f"read -s -> no_echo_tui={pw_tui}, returned={pw_back}")
 
-        # normal sleep must NOT flicker to tui
-        subprocess.run([BIN, "exec", "--terminal", tid, "--text", "sleep 0.35 && echo ok"], capture_output=True)
+        # normal sleep must NOT flicker to tui, and MUST appear in `running-cmds` while running
+        subprocess.run([BIN, "exec", "--terminal", tid, "--text", "sleep 0.45 && echo ok"], capture_output=True)
         flickered = False
+        saw_running = False
         t0 = time.time()
-        while time.time() - t0 < 0.55:
+        while time.time() - t0 < 0.65:
             if blocks().get("mode") == "tui":
                 flickered = True
-            time.sleep(0.04)
-        check(not flickered, f"sleep 0.35 -> no false TUI flicker (flickered={flickered})")
+            if not saw_running:
+                rc_r = subprocess.run([BIN, "running-cmds"], capture_output=True, text=True, timeout=2)
+                if rc_r.returncode == 0 and rc_r.stdout.strip():
+                    rc_cmds = json.loads(rc_r.stdout).get("cmds", {})
+                    if tid in rc_cmds and "sleep" in rc_cmds[tid].get("cmd", ""):
+                        saw_running = True
+            time.sleep(0.05)
+        rc_after = json.loads(subprocess.run([BIN, "running-cmds"], capture_output=True, text=True, timeout=2).stdout).get("cmds", {})
+        check(not flickered, f"sleep 0.45 -> no false TUI flicker (flickered={flickered})")
+        check(saw_running and tid not in rc_after, f"running-cmds -> saw_running={saw_running}, cleared_after={tid not in rc_after}")
 
         print("\n=== BACKEND 6: LIFECYCLE (CLEAR & EXIT) ===")
         run_cmd("clear")
@@ -551,6 +560,15 @@ def run_visual(shots_dir):
                 run([BIN, "exec", "--terminal", sp_new_tid, "--text", "exit"])
                 time.sleep(0.55)
             shutil.rmtree(sp_tmp_root, ignore_errors=True)
+
+        print("\n=== VISUAL 11: HEAP SHOWS RUNNING COMMAND (NOT IDLE COMET-CORE) ===")
+        run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
+        time.sleep(0.4)
+        run([BIN, "exec", "--terminal", tid1, "--text", "echo 'building...' && sleep 2.5"], check=True)
+        time.sleep(1.3)
+        shot("13_heap_running_cmd.png")
+        time.sleep(2.1)
+        shot("13b_heap_idle_clean.png")
 
         st = json.loads(run(["herdr-app", "status"]).stdout)
         check(st.get("errors") == [], f"herdr-app status errors={st.get('errors')}")
