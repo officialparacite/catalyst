@@ -534,6 +534,26 @@ def run_backend():
             be_r.returncode == 0 and b_be.get("pipe_stage") == 2 and b_be.get("pipe_added", 0) == 1 and b_be.get("pipe_removed", 0) == 0,
             f"direct Rust block-edit pushed stage 2 cleanly (rc={be_r.returncode}, stage={b_be.get('pipe_stage')}, +{b_be.get('pipe_added', 0)} -{b_be.get('pipe_removed', 0)})",
         )
+        # Verify aborting $EDITOR with non-zero exit (:cq) discards edits instead of pushing a stage
+        abort_ed = f"/tmp/comet-abort-ed-{os.getpid()}.sh"
+        with open(abort_ed, "w") as f:
+            f.write('#!/bin/sh\nprintf "ABORTED_EDIT\\n" >> "$1"\nexit 1\n')
+        os.chmod(abort_ed, 0o700)
+        try:
+            ab_env = os.environ.copy()
+            ab_env["VISUAL"] = ""
+            ab_env["EDITOR"] = abort_ed
+            ab_r = subprocess.run([BIN, "block-edit", "--terminal", tid, "--id", str(seq_id), "--expected-stage", "2"], capture_output=True, text=True, timeout=8, env=ab_env)
+        finally:
+            try:
+                os.remove(abort_ed)
+            except OSError:
+                pass
+        b_ab = next((x for x in blocks().get("blocks", []) if x["id"] == seq_id), {})
+        check(
+            ab_r.returncode == 0 and b_ab.get("pipe_stage") == 2 and b_ab.get("pipe_total") == 2,
+            f"block-edit aborts cleanly on non-zero editor exit (:cq) without pushing stage (stage={b_ab.get('pipe_stage')}/{b_ab.get('pipe_total')})",
+        )
 
         run_cmd("clear")
         time.sleep(0.15)
