@@ -365,6 +365,19 @@ def run_backend():
         )
         subprocess.run([BIN, "block-pipe-clear", "--terminal", tid, "--id", str(b_big["id"]), "--all"], check=True, capture_output=True, timeout=4)
 
+        # Verify SpoolLineIndex sliding-window reads across the 676 KiB spooled block (head + tail)
+        sp_head_r = subprocess.run([BIN, "block-lines", "--terminal", tid, "--id", str(b_big["id"]), "--offset", "0", "--limit", "20"], capture_output=True, text=True, timeout=5)
+        sp_head = json.loads(sp_head_r.stdout) if sp_head_r.returncode == 0 and sp_head_r.stdout.strip() else {}
+        sp_h0 = "".join(s["text"] for s in (sp_head.get("lines") or [{}])[0].get("spans", [])) if sp_head.get("lines") else ""
+        sp_tot = int(sp_head.get("total") or 0)
+        sp_tail_r = subprocess.run([BIN, "block-lines", "--terminal", tid, "--id", str(b_big["id"]), "--offset", str(max(0, sp_tot - 5)), "--limit", "10"], capture_output=True, text=True, timeout=5)
+        sp_tail = json.loads(sp_tail_r.stdout) if sp_tail_r.returncode == 0 and sp_tail_r.stdout.strip() else {}
+        sp_tlast = "".join(s["text"] for s in (sp_tail.get("lines") or [{}])[-1].get("spans", [])) if sp_tail.get("lines") else ""
+        check(
+            sp_head.get("kind") == "block_lines" and sp_head.get("offset") == 0 and sp_tot >= 9999 and "HEAD_SPOOL_0001" in sp_h0 and "TAIL_SPOOL_9999" in sp_tlast,
+            f"spooled block-lines sliding window indexed head & tail (total={sp_tot}, head={sp_h0!r}, tail={sp_tlast!r})",
+        )
+
         # Verify >1000-line untruncated-in-RAM block: total_lines, full block-filter, block-lines, block-copy, block-edit-push, block-diff
         b_seq, _ = run_cmd("seq 1 1050", 4.0)
         seq_id = b_seq["id"]
@@ -387,6 +400,29 @@ def run_backend():
         check(
             fln_ans.get("kind") == "block_lines" and len(fln_lines) == 1050 and fln_first == "1" and fln_last == "1050",
             f"block-lines loaded all 1050 lines (len={len(fln_lines)}, first={fln_first!r}, last={fln_last!r})",
+        )
+        win_r = subprocess.run([BIN, "block-lines", "--terminal", tid, "--id", str(seq_id), "--offset", "0", "--limit", "400"], capture_output=True, text=True, timeout=5)
+        win_ans = json.loads(win_r.stdout) if win_r.returncode == 0 and win_r.stdout.strip() else {}
+        win_lines = win_ans.get("lines") or []
+        win_first = "".join(s["text"] for s in win_lines[0].get("spans", [])) if win_lines else ""
+        win_last = "".join(s["text"] for s in win_lines[-1].get("spans", [])) if win_lines else ""
+        check(
+            win_ans.get("kind") == "block_lines" and win_ans.get("offset") == 0 and win_ans.get("total") == 1050 and len(win_lines) == 400 and win_first == "1" and win_last == "400",
+            f"block-lines --offset 0 --limit 400 sliced exact window (len={len(win_lines)}, first={win_first!r}, last={win_last!r}, total={win_ans.get('total')})",
+        )
+        rng_r = subprocess.run([BIN, "block-copy", "--terminal", tid, "--id", str(seq_id), "--range", "0:2"], capture_output=True, text=True, timeout=5)
+        rng_ans = json.loads(rng_r.stdout) if rng_r.returncode == 0 and rng_r.stdout.strip() else {}
+        rng_clip = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=3).stdout
+        check(
+            rng_ans.get("kind") == "block_copy" and rng_ans.get("lines") == 3 and rng_clip == "1\n2\n3",
+            f"block-copy --range 0:2 copied exact range (got={rng_clip!r})",
+        )
+        lns_r = subprocess.run([BIN, "block-copy", "--terminal", tid, "--id", str(seq_id), "--lines", "0,500,1049"], capture_output=True, text=True, timeout=5)
+        lns_ans = json.loads(lns_r.stdout) if lns_r.returncode == 0 and lns_r.stdout.strip() else {}
+        lns_clip = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=3).stdout
+        check(
+            lns_ans.get("kind") == "block_copy" and lns_ans.get("lines") == 3 and lns_clip == "1\n501\n1050",
+            f"block-copy --lines 0,500,1049 copied exact scattered lines (got={lns_clip!r})",
         )
         cp_r = subprocess.run([BIN, "block-copy", "--terminal", tid, "--id", str(seq_id), "--prefix", "$ seq 1 1050"], capture_output=True, text=True, timeout=5)
         cp_ans = json.loads(cp_r.stdout) if cp_r.returncode == 0 and cp_r.stdout.strip() else {}
@@ -1032,14 +1068,34 @@ def run_visual(shots_dir, use_os_keys=False):
         check(full_flt == "1", f"full-output / filter found hidden line ^1$ (got={full_flt!r})")
         send_text("c")
         time.sleep(0.2)
-        # 3. Fullscreen (`f`) expands block & loads all 1050 lines (gg -> line 1!)
+        # 2b. Inline sliding window (NOT fullscreen!): gg jumps to line 1 of 1050 right inside the inline card,
+        # and v+G+y cross-window visual-yanks all 1050 lines cleanly!
+        send_text("gg")
+        time.sleep(0.45)
+        shot("18a_inline_sliding_top.png")
+        send_text("y")
+        time.sleep(0.3)
+        inl_top = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(inl_top == "1", f"inline sliding window gg scrolled to line 1 of 1050 (got={inl_top!r})")
+        send_text("v")
+        time.sleep(0.15)
+        send_text("G")
+        time.sleep(0.3)
+        send_text("y")
+        time.sleep(0.45)
+        cross_vis = run(["wl-paste", "--no-newline"]).stdout.splitlines()
+        check(
+            len(cross_vis) == 1050 and cross_vis[0] == "1" and cross_vis[-1] == "1050",
+            f"cross-window visual v+G+y yanked all 1050 lines (got={len(cross_vis)}, first={cross_vis[0] if cross_vis else None!r}, last={cross_vis[-1] if cross_vis else None!r})",
+        )
+        # 3. Fullscreen (`f`) expands block & uses the same sliding window (gg -> line 1!)
         send_text("f")
-        time.sleep(0.55)
+        time.sleep(0.45)
         shot("18_fullscreen_block.png")
         send_text("gg")
-        time.sleep(0.2)
+        time.sleep(0.4)
         send_text("y")
-        time.sleep(0.25)
+        time.sleep(0.3)
         fs_top = run(["wl-paste", "--no-newline"]).stdout.strip()
         check(fs_top == "1", f"fullscreen (f) loaded line 1 of 1050 (got={fs_top!r})")
         # 3b. Filter /^1$/ inside fullscreen, then exit fullscreen (`f`): must still display line 1 (remote fallback)!
