@@ -514,6 +514,26 @@ def run_backend():
             df_ans.get("kind") == "block_diff" and df_ans.get("added") == 1 and df_ans.get("removed") == 1 and "-1" in df_texts and "+EDITED_LINE_1" in df_texts,
             f"block-diff returned unified diff (+{df_ans.get('added')} -{df_ans.get('removed')}, sample={df_texts[:5]})",
         )
+        # Verify direct Rust `block-edit` round-trip (zero polling / zero .done files)
+        fake_ed = f"/tmp/comet-fake-ed-{os.getpid()}.sh"
+        with open(fake_ed, "w") as f:
+            f.write('#!/bin/sh\nprintf "RUST_DIRECT_EDIT\\n" >> "$1"\n')
+        os.chmod(fake_ed, 0o700)
+        try:
+            ed_env = os.environ.copy()
+            ed_env["VISUAL"] = ""
+            ed_env["EDITOR"] = fake_ed
+            be_r = subprocess.run([BIN, "block-edit", "--terminal", tid, "--id", str(seq_id), "--expected-stage", "1"], capture_output=True, text=True, timeout=8, env=ed_env)
+        finally:
+            try:
+                os.remove(fake_ed)
+            except OSError:
+                pass
+        b_be = next((x for x in blocks().get("blocks", []) if x["id"] == seq_id), {})
+        check(
+            be_r.returncode == 0 and b_be.get("pipe_stage") == 2 and b_be.get("pipe_added", 0) == 1 and b_be.get("pipe_removed", 0) == 0,
+            f"direct Rust block-edit pushed stage 2 cleanly (rc={be_r.returncode}, stage={b_be.get('pipe_stage')}, +{b_be.get('pipe_added', 0)} -{b_be.get('pipe_removed', 0)})",
+        )
 
         run_cmd("clear")
         time.sleep(0.15)
@@ -966,6 +986,14 @@ def run_visual(shots_dir, use_os_keys=False):
             )
             check(active_tab_after_ed == t1, f"returned to origin tab reg-1 after $EDITOR close (got={active_tab_after_ed}, want={t1})")
             shot("14_edit_in_editor_returned.png")
+            send_key("escape")
+            time.sleep(0.15)
+            send_text("yy")
+            time.sleep(0.2)
+            ed_prompt_clip = run(["wl-paste", "--no-newline"]).stdout
+            check("echo from_editor" in ed_prompt_clip, f"$EDITOR prompt edit loaded back into prompt (got={ed_prompt_clip!r})")
+            send_text("i")
+            time.sleep(0.1)
             send_key("ctrl-c")
             time.sleep(0.15)
 
