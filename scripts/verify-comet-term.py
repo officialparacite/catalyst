@@ -554,6 +554,57 @@ def run_backend():
             ab_r.returncode == 0 and b_ab.get("pipe_stage") == 2 and b_ab.get("pipe_total") == 2,
             f"block-edit aborts cleanly on non-zero editor exit (:cq) without pushing stage (stage={b_ab.get('pipe_stage')}/{b_ab.get('pipe_total')})",
         )
+        # Verify block-pipe --expected-stage rejects stale stage without mutating existing stages,
+        # and block-pipe-clear --expected-stage is a safe no-op when stage doesn't match
+        bp_stale_r = subprocess.run(
+            [BIN, "block-pipe", "--terminal", tid, "--id", str(seq_id), "--cmd", "echo STALE", "--expected-stage", "0"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        bp_stale = json.loads(bp_stale_r.stdout) if bp_stale_r.stdout.strip() else {}
+        b_after_stale_bp = next((x for x in blocks().get("blocks", []) if x["id"] == seq_id), {})
+        check(
+            bp_stale.get("kind") == "error" and b_after_stale_bp.get("pipe_stage") == 2 and b_after_stale_bp.get("pipe_total") == 2,
+            f"block-pipe --expected-stage rejected stale stage without mutating chain (ans={bp_stale}, stage={b_after_stale_bp.get('pipe_stage')}/{b_after_stale_bp.get('pipe_total')})",
+        )
+        subprocess.run(
+            [BIN, "block-pipe-clear", "--terminal", tid, "--id", str(seq_id), "--expected-stage", "1"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        b_after_noop_clr = next((x for x in blocks().get("blocks", []) if x["id"] == seq_id), {})
+        check(
+            b_after_noop_clr.get("pipe_stage") == 2 and b_after_noop_clr.get("pipe_total") == 2,
+            f"block-pipe-clear --expected-stage was a safe no-op on mismatched stage (stage={b_after_noop_clr.get('pipe_stage')}/{b_after_noop_clr.get('pipe_total')})",
+        )
+        # Verify chunked prompt-stage handles >128 KiB UTF-8 prompts cleanly and cleans up on --remove
+        import base64
+        huge_prompt = ("echo 'hello 🌍'\n" * 9000)  # ~153 KiB UTF-8 (> Linux 128 KiB MAX_ARG_STRLEN)
+        huge_b64 = base64.urlsafe_b64encode(huge_prompt.encode("utf-8")).decode("ascii").rstrip("=")
+        staged_path = None
+        chunk_sz = 48 * 1024
+        for off in range(0, len(huge_b64), chunk_sz):
+            piece = huge_b64[off : off + chunk_sz]
+            ps_args = [BIN, "prompt-stage", "--terminal", tid, "--chunk-b64", piece]
+            if staged_path:
+                ps_args.extend(["--path", staged_path])
+            ps_r = subprocess.run(ps_args, check=True, capture_output=True, text=True, timeout=5)
+            ps_ans = json.loads(ps_r.stdout)
+            if not staged_path:
+                staged_path = ps_ans.get("path")
+        staged_ok = bool(staged_path and os.path.exists(staged_path) and open(staged_path, "r", encoding="utf-8").read() == huge_prompt)
+        staged_mode = (os.stat(staged_path).st_mode & 0o777) if staged_path and os.path.exists(staged_path) else None
+        if staged_path:
+            subprocess.run([BIN, "prompt-stage", "--remove", staged_path], check=True, capture_output=True, text=True, timeout=5)
+        staged_removed = bool(staged_path and not os.path.exists(staged_path))
+        trav_r = subprocess.run([BIN, "prompt-stage", "--remove", "/tmp/not-allowed.sh"], capture_output=True, text=True, timeout=5)
+        check(
+            staged_ok and staged_mode == 0o600 and staged_removed and trav_r.returncode != 0,
+            f"prompt-stage staged 153 KiB UTF-8 in chunks with 0600 perms, removed cleanly, rejected bad path (ok={staged_ok}, mode={oct(staged_mode) if staged_mode else None}, rm={staged_removed}, trav_rc={trav_r.returncode})",
+        )
 
         run_cmd("clear")
         time.sleep(0.15)
@@ -1012,6 +1063,13 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.2)
             ed_prompt_clip = run(["wl-paste", "--no-newline"]).stdout
             check("echo from_editor" in ed_prompt_clip, f"$EDITOR prompt edit loaded back into prompt (got={ed_prompt_clip!r})")
+            # Verify `u` in Normal mode still undoes the $EDITOR change back to the pre-editor prompt
+            send_text("u")
+            time.sleep(0.15)
+            send_text("yy")
+            time.sleep(0.2)
+            ed_undo_clip = run(["wl-paste", "--no-newline"]).stdout
+            check(ed_undo_clip == "echo from_prompt", f"u after $EDITOR prompt edit restored pre-editor draft (got={ed_undo_clip!r})")
             send_text("i")
             time.sleep(0.1)
             send_key("ctrl-c")
@@ -1244,8 +1302,38 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(0.25)
         kept_cur_diff = run(["wl-paste", "--no-newline"]).stdout.strip()
         check(kept_cur_diff == "-1", f"short diff entering fullscreen preserved cursor on line 2 (got={kept_cur_diff!r})")
+        # 4b. Sticky diff across Stage 0 (H -> original output -> L -> diff automatically resumes!)
+        send_text("H")
+        time.sleep(0.45)
+        send_text("gg")
+        time.sleep(0.35)
+        shot("18c_diff_stage0_paused.png")
+        send_text("y")
+        time.sleep(0.25)
+        st0_orig = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(st0_orig == "1", f"H to Stage 0 showed clean original output while keeping diff sticky (got={st0_orig!r})")
+        send_text("L")
+        time.sleep(0.6)
+        shot("18d_diff_resumed_on_L.png")
+        send_text("j")
+        time.sleep(0.15)
+        send_text("y")
+        time.sleep(0.25)
+        st1_resumed = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(st1_resumed == "-1", f"L from Stage 0 automatically resumed diff without pressing d again (got={st1_resumed!r})")
+        # Pressing d at Stage 0 explicitly turns sticky diff off, so L returns to normal output
+        send_text("H")
+        time.sleep(0.4)
         send_text("d")
         time.sleep(0.2)
+        send_text("L")
+        time.sleep(0.45)
+        send_text("gg")
+        time.sleep(0.35)
+        send_text("y")
+        time.sleep(0.25)
+        st1_plain = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(st1_plain == "ONE", f"d at Stage 0 disabled sticky diff so L showed normal stage output (got={st1_plain!r})")
         send_text("f")
         time.sleep(0.25)
         send_text("c")
