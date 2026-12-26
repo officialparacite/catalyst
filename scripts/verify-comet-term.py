@@ -424,6 +424,30 @@ def run_backend():
             lns_ans.get("kind") == "block_copy" and lns_ans.get("lines") == 3 and lns_clip == "1\n501\n1050",
             f"block-copy --lines 0,500,1049 copied exact scattered lines (got={lns_clip!r})",
         )
+        bad_lns_r = subprocess.run([BIN, "block-copy", "--terminal", tid, "--id", str(seq_id), "--lines", "abc"], capture_output=True, text=True, timeout=5)
+        check(
+            bad_lns_r.returncode != 0,
+            f"block-copy rejects invalid --lines abc instead of copying full block (rc={bad_lns_r.returncode})",
+        )
+        # Verify progress-bar `\r\x1b[K\n` parity between block-lines and block-copy --range
+        b_cr, _ = run_cmd("printf 'first\\r\\n50%%\\r\\033[K\\nold\\r\\033[32mnew\\033[0m\\nlast\\n'", 3.0)
+        cr_id = b_cr["id"]
+        cr_ln = json.loads(subprocess.run([BIN, "block-lines", "--terminal", tid, "--id", str(cr_id), "--offset", "0", "--limit", "10"], check=True, capture_output=True, text=True, timeout=5).stdout)
+        cr_texts = ["".join(s["text"] for s in l.get("spans", [])) for l in cr_ln.get("lines", [])]
+        cr_cp = subprocess.run([BIN, "block-copy", "--terminal", tid, "--id", str(cr_id), "--range", "0:3"], capture_output=True, text=True, timeout=5)
+        cr_clip = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=3).stdout
+        check(
+            cr_ln.get("total") == 4 and cr_texts == ["first", "", "new", "last"] and cr_cp.returncode == 0 and cr_clip == "first\n\nnew\nlast",
+            f"\\r\\x1b[K\\n parity across block-lines and block-copy --range (lines={cr_texts!r}, clip={cr_clip!r})",
+        )
+        # Verify spooled 1-line output with trailing blanks reports exact parsed total=1 (no mismatch loop)
+        b_sp_bl, _ = run_cmd("python3 -c 'print(\"a\"*600000); print(\"\\n\"*5)'", 4.0)
+        sp_bl_id = b_sp_bl["id"]
+        sp_bl_ln = json.loads(subprocess.run([BIN, "block-lines", "--terminal", tid, "--id", str(sp_bl_id), "--offset", "0", "--limit", "400"], check=True, capture_output=True, text=True, timeout=5).stdout)
+        check(
+            bool(b_sp_bl.get("spool_path")) and sp_bl_ln.get("total") == 1 and len(sp_bl_ln.get("lines", [])) == 1,
+            f"spooled 1-line + trailing blanks returns exact parsed total=1 (total={sp_bl_ln.get('total')}, len={len(sp_bl_ln.get('lines', []))})",
+        )
         cp_r = subprocess.run([BIN, "block-copy", "--terminal", tid, "--id", str(seq_id), "--prefix", "$ seq 1 1050"], capture_output=True, text=True, timeout=5)
         cp_ans = json.loads(cp_r.stdout) if cp_r.returncode == 0 and cp_r.stdout.strip() else {}
         cp_clip = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=3).stdout
@@ -1077,6 +1101,29 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(0.3)
         inl_top = run(["wl-paste", "--no-newline"]).stdout.strip()
         check(inl_top == "1", f"inline sliding window gg scrolled to line 1 of 1050 (got={inl_top!r})")
+        # 2c. Two truncated blocks BOTH scrolled to top simultaneously must stay steady (no ping-pong storm!)
+        send_text("q")
+        time.sleep(0.15)
+        run([BIN, "exec", "--terminal", tid1, "--text", "seq 1 1100"], check=True)
+        time.sleep(0.65)
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("K")
+        time.sleep(0.25)
+        send_text("gg")
+        time.sleep(0.45)
+        send_text("y")
+        time.sleep(0.25)
+        blk2_top = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(blk2_top == "1", f"two scrolled truncated blocks stayed steady (block2 top={blk2_top!r})")
+        # Step back to previous block (`seq 1 1050`) with K, verify it still kept its top window cleanly
+        send_text("K")
+        time.sleep(0.25)
+        send_text("y")
+        time.sleep(0.25)
+        blk1_top = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(blk1_top == "1", f"previous scrolled truncated block kept top window cleanly (block1 top={blk1_top!r})")
+        shot("18a2_two_scrolled_blocks.png")
         send_text("v")
         time.sleep(0.15)
         send_text("G")
@@ -1088,6 +1135,20 @@ def run_visual(shots_dir, use_os_keys=False):
             len(cross_vis) == 1050 and cross_vis[0] == "1" and cross_vis[-1] == "1050",
             f"cross-window visual v+G+y yanked all 1050 lines (got={len(cross_vis)}, first={cross_vis[0] if cross_vis else None!r}, last={cross_vis[-1] if cross_vis else None!r})",
         )
+        # 2d. Verify mid-block cursor stays preserved across fullscreen toggle (`f` -> `f`)
+        send_text("gg")
+        time.sleep(0.35)
+        for _ in range(15):
+            send_text("j")
+        time.sleep(0.2)
+        send_text("f")
+        time.sleep(0.35)
+        send_text("f")
+        time.sleep(0.35)
+        send_text("y")
+        time.sleep(0.25)
+        mid_cur = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(mid_cur == "16", f"mid-block cursor stayed on line 16 across fullscreen enter+exit (got={mid_cur!r})")
         # 3. Fullscreen (`f`) expands block & uses the same sliding window (gg -> line 1!)
         send_text("f")
         time.sleep(0.45)
