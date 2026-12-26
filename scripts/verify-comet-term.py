@@ -414,6 +414,39 @@ def run_backend():
             ed_ok.get("changed") is True and ed_ok.get("stage") == 1 and b_ed.get("pipe_edited") == [True] and b_ed.get("pipe_added") == 1 and b_ed.get("pipe_removed") == 1,
             f"block-edit-push created edited stage +1 -1 (ans={ed_ok}, edited={b_ed.get('pipe_edited')})",
         )
+        flt_p_r = subprocess.run([BIN, "block-filter", "--terminal", tid, "--id", str(seq_id), "--pattern", r"(?i)^edited_\Kline_1$"], capture_output=True, text=True, timeout=5)
+        flt_p_ans = json.loads(flt_p_r.stdout) if flt_p_r.returncode == 0 and flt_p_r.stdout.strip() else {}
+        check(
+            flt_p_ans.get("kind") == "block_filter" and flt_p_ans.get("matched") == 1,
+            f"block-filter supports PCRE2 (?i)^edited_\\Kline_1$ pattern (ans={flt_p_ans.get('kind')}, matched={flt_p_ans.get('matched')})",
+        )
+        env_no_wl = os.environ.copy()
+        env_no_wl["WAYLAND_DISPLAY"] = ""
+        cp_fail_r = subprocess.run([BIN, "block-copy", "--terminal", tid, "--id", str(seq_id)], capture_output=True, text=True, timeout=5, env=env_no_wl)
+        cp_fail_ans = json.loads(cp_fail_r.stdout) if cp_fail_r.stdout.strip() else {}
+        check(
+            cp_fail_ans.get("kind") == "error",
+            f"block-copy reports error when wl-copy fails (got={cp_fail_ans})",
+        )
+        # Verify stale expected_stage rejects push and preserves user's edited file on disk
+        exp_seq3 = json.loads(subprocess.run([BIN, "block-output", "--terminal", tid, "--id", str(seq_id)], check=True, capture_output=True, text=True, timeout=5).stdout)
+        ep3_orig = exp_seq3["path"]
+        ep3_mod = ep3_orig + ".stale"
+        open(ep3_mod, "w").write("MUST_SURVIVE\n")
+        ed_stale_r = subprocess.run(
+            [BIN, "block-edit-push", "--terminal", tid, "--id", str(seq_id), "--orig", ep3_orig, "--edited", ep3_mod, "--expected-stage", "99"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        ed_stale = json.loads(ed_stale_r.stdout) if ed_stale_r.stdout.strip() else {}
+        stale_kept = os.path.exists(ep3_mod)
+        if stale_kept:
+            os.remove(ep3_mod)
+        check(
+            ed_stale.get("kind") == "error" and "stage changed" in str(ed_stale.get("message", "")) and stale_kept and ed_stale.get("saved_path") == ep3_mod,
+            f"block-edit-push rejects stale --expected-stage and preserves edited file (ans={ed_stale}, kept={stale_kept})",
+        )
         df_r = subprocess.run([BIN, "block-diff", "--terminal", tid, "--id", str(seq_id)], capture_output=True, text=True, timeout=5)
         df_ans = json.loads(df_r.stdout) if df_r.returncode == 0 and df_r.stdout.strip() else {}
         df_texts = ["".join(s["text"] for s in l.get("spans", [])) for l in df_ans.get("lines", [])]
@@ -1009,7 +1042,24 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(0.25)
         fs_top = run(["wl-paste", "--no-newline"]).stdout.strip()
         check(fs_top == "1", f"fullscreen (f) loaded line 1 of 1050 (got={fs_top!r})")
-        # 4. Pipe + Universal diff toggle (`d`) inside fullscreen
+        # 3b. Filter /^1$/ inside fullscreen, then exit fullscreen (`f`): must still display line 1 (remote fallback)!
+        send_text("/")
+        time.sleep(0.15)
+        send_text("^1$")
+        time.sleep(0.2)
+        send_key("enter")
+        time.sleep(0.25)
+        send_text("f")
+        time.sleep(0.55)
+        send_text("y")
+        time.sleep(0.25)
+        after_fs_flt = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(after_fs_flt == "1", f"exiting fullscreen preserved /^1$/ filter match on hidden line 1 (got={after_fs_flt!r})")
+        send_text("c")
+        time.sleep(0.2)
+        send_text("f")
+        time.sleep(0.45)
+        # 4. Pipe + Universal diff toggle (`d`) inside fullscreen, then verify short diff preserves cursor entering fullscreen
         send_text("|")
         time.sleep(0.15)
         send_text("sed 's/^1$/ONE/'")
@@ -1019,6 +1069,16 @@ def run_visual(shots_dir, use_os_keys=False):
         send_text("d")
         time.sleep(0.55)
         shot("18b_fullscreen_diff.png")
+        send_text("f")
+        time.sleep(0.25)
+        send_text("j")
+        time.sleep(0.15)
+        send_text("f")
+        time.sleep(0.4)
+        send_text("y")
+        time.sleep(0.25)
+        kept_cur_diff = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(kept_cur_diff == "-1", f"short diff entering fullscreen preserved cursor on line 2 (got={kept_cur_diff!r})")
         send_text("d")
         time.sleep(0.2)
         send_text("f")
