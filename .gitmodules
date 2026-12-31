@@ -10,3 +10,7 @@
 	path = comet
 	url = https://github.com/officialparacite/comet.git
 	branch = main
+[submodule "matrix"]
+	path = matrix
+	url = https://github.com/officialparacite/matrix.git
+	branch = main

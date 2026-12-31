@@ -60,11 +60,12 @@ need_sources() {
   [ -f "$here/herdr-ram/layouts/ram.json" ] || missing=1
   [ -f "$here/rift/Cargo.toml" ] || missing=1
   [ -f "$here/comet/core/Cargo.toml" ] || missing=1
+  [ -f "$here/matrix/core/Cargo.toml" ] || missing=1
   [ "$missing" = 0 ] && return 0
-  say "fetching herdr-ram, rift and comet (git submodules)"
+  say "fetching herdr-ram, rift, comet and matrix (git submodules)"
   run git -C "$here" submodule update --init --recursive
-  if [ "$DRY" = 0 ] && { [ ! -f "$here/herdr-ram/layouts/ram.json" ] || [ ! -f "$here/rift/Cargo.toml" ] || [ ! -f "$here/comet/core/Cargo.toml" ]; }; then
-    echo "install.sh: herdr-ram/, rift/ or comet/ is still empty: clone with --recursive, or run git submodule update --init" >&2
+  if [ "$DRY" = 0 ] && { [ ! -f "$here/herdr-ram/layouts/ram.json" ] || [ ! -f "$here/rift/Cargo.toml" ] || [ ! -f "$here/comet/core/Cargo.toml" ] || [ ! -f "$here/matrix/core/Cargo.toml" ]; }; then
+    echo "install.sh: herdr-ram/, rift/, comet/ or matrix/ is still empty: clone with --recursive, or run git submodule update --init" >&2
     exit 1
   fi
 }
@@ -86,6 +87,7 @@ packages() {
   have bat || have batcat || want+=(bat)
   have fd || have fdfind || want+=(fd)
   have zoxide || want+=(zoxide)
+  have shfmt || want+=(shfmt)
   { have wl-copy && have wl-paste; } || want+=(wl-clipboard)
   [ "$ENGINE" = 0 ] || have bpftrace || want+=(bpftrace)
   if [ ${#want[@]} -eq 0 ]; then say "packages: every program is here already"; link_debian_names; return 0; fi
@@ -253,6 +255,31 @@ comet_mods() {
   put_file "$c/layouts/comet-term.json" "$H/layouts/comet-term.json"
 }
 
+# ---------------------------------------------------------------- matrix
+
+matrix_mods() {
+  local mx=$here/matrix/mod
+  put_dir "$mx/mods/matrix" "$H/mods/matrix"
+}
+
+matrix_engine() {
+  local out=$here/matrix/core/target/release/matrix-core
+  if ! have cargo; then note "no cargo: matrix-core wasn't built"; return 0; fi
+  say "matrix: building its engine (cargo build --release)"
+  if [ "$DRY" = 1 ]; then say "would build matrix-core and copy it to $BIN/matrix-core"; return 0; fi
+  (cd "$here/matrix/core" && cargo build --release 2>&1 | tail -n 2) || true
+  [ -x "$out" ] || { note "matrix-core didn't build: run (cd matrix/core && cargo build --release) to see why"; return 0; }
+  mkdir -p "$BIN"
+  if [ ! -f "$BIN/matrix-core" ] || [ -L "$BIN/matrix-core" ] || ! cmp -s "$out" "$BIN/matrix-core"; then
+    rm -f "$BIN/matrix-core"
+    install -m 755 "$out" "$BIN/matrix-core"
+    say "put $BIN/matrix-core"
+  fi
+  if [ "$(readlink "$BIN/matrix" 2> /dev/null)" != "$BIN/matrix-core" ]; then
+    ln -sfn "$BIN/matrix-core" "$BIN/matrix"
+  fi
+}
+
 # comet-core, built here and run as you by systemd (comet's own
 # watch/linux/install-engine.sh: ~/.local/libexec/comet, ~/.local/bin/comet-core
 # and the user service comet.service; no sudo).
@@ -356,7 +383,7 @@ checks() {
   [ "$DRY" = 0 ] || return 0
   local m bad=0 out
   if have herdr-app && [ -d "$H/mods/ram" ]; then
-    for m in ram ram-menu ram-toast ram-notice ram-pane prefix comet comet-open comet-term; do
+    for m in ram ram-menu ram-toast ram-notice ram-pane prefix comet comet-open comet-term matrix; do
       [ -d "$H/mods/$m" ] || continue
       out=$(cd "$H" && herdr-app check "mods/$m" 2>&1 | grep -v -i -E 'checker submission|stranded script' | tail -n 1)
       case $out in *"check passed"*) ;; *) bad=$((bad + 1)); note "herdr-app check mods/$m: $out" ;; esac
@@ -367,6 +394,9 @@ checks() {
     out=$("$BIN/comet-core" doctor 2> /dev/null | tr ',' '\n' | grep -c '"ok":false' || true)
     if [ "$out" = 0 ]; then say "comet-core doctor: every check passes"; else say "comet-core doctor: $out checks don't pass yet (run comet-core doctor; the watcher's are among them until its root step is done)"; fi
   fi
+  if [ -x "$BIN/matrix-core" ]; then
+    if "$BIN/matrix-core" doctor > /dev/null 2>&1; then say "matrix-core doctor: ok"; else note "matrix-core doctor failed (ensure shfmt v3 is installed)"; fi
+  fi
 }
 
 need_sources
@@ -376,6 +406,8 @@ herdr_app
 rift
 catalyst
 comet_mods
+matrix_mods
+matrix_engine
 comet_engine
 comet_watcher
 nvim_config

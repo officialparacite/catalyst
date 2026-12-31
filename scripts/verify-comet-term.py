@@ -657,6 +657,11 @@ def run_visual(shots_dir, use_os_keys=False):
         b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
         return run(["herdr-app", "do", f"comet-term.ipc:{b64}"], check=True)
 
+    def matrix_ipc(payload):
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+        return run(["herdr-app", "do", f"matrix.ipc:{b64}"], check=True)
+
     def send_text(text):
         if use_os_keys:
             safe_wtype(text)
@@ -1574,6 +1579,133 @@ def run_visual(shots_dir, use_os_keys=False):
             st_after_nav = json.loads(run(["herdr-app", "status"]).stdout)
             check("prefix" not in st_after_nav.get("overlays", []), f"^b w closed cleanly on stay (overlays={st_after_nav.get('overlays')})")
             shot("23b_nav_after_stay_focused.png")
+
+        # 13. Matrix modular visual canvas: Block Enter -> pinned spool -> Bitwig port-drop + fan-out -> .toml config -> tab scoping -> Done returns bash to prompt
+        mx_log = "/tmp/mx_vis_verify.log"
+        with open(mx_log, "w") as _mf:
+            _mf.write("10:00 ERROR db_timeout\n10:01 INFO ok\n10:02 error db_timeout\n10:03 Error net_drop\n")
+        try:
+            mx_tab, _ = get_active_herdr_term()
+            send_text(f"cat {mx_log}")
+            time.sleep(0.15)
+            send_key("enter")
+            time.sleep(0.85)
+            ipc_cmd({"op": "open-matrix-block"})
+            time.sleep(1.1)
+            shot("24_matrix_block_opened.png")
+
+            # Patch Keep lines -> Count lines + fan-out Top errors (Yours)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "keep-lines", "target_node": 1, "target_port": "out", "target_side": "out"}})
+            time.sleep(0.35)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "text", "value": "error"}})
+            time.sleep(0.35)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "count-lines", "target_node": 2, "target_port": "out", "target_side": "out"}})
+            time.sleep(0.35)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "top-errors", "gx": 42, "gy": 14}})
+            time.sleep(0.35)
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 2, "from_port": "out", "to_node": 4, "to_port": "in"}, "fit": True})
+            time.sleep(0.45)
+            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
+            time.sleep(0.35)
+            shot("25_matrix_patched_fanout.png")
+
+            # Verify zoomed-in adaptive 16px grid + command search ("grep") + resizable inspector (420px)
+            matrix_ipc({"action": "ui", "zoom": 1.35, "query": "grep", "inspectorWidth": 420})
+            time.sleep(0.35)
+            shot("25b_matrix_zoom_grid_and_search.png")
+
+            # Verify wide zoom-out true Bitwig uniform vector scaling (34%, Grid 64px) + wire-only selection
+            matrix_ipc({"action": "ui", "query": "", "zoom": 0.34, "inspectorWidth": 340})
+            time.sleep(0.25)
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": [1]})
+            time.sleep(0.3)
+            shot("25c_matrix_zoom_out_vector.png")
+
+            # Verify centered Delete Confirmation Modal dialog
+            matrix_ipc({"action": "ui", "fit": True, "deleteModal": {"nodeType": "top-errors", "name": "Top errors"}})
+            time.sleep(0.3)
+            shot("25d_matrix_delete_modal.png")
+            matrix_ipc({"action": "ui", "deleteModal": None})
+            time.sleep(0.2)
+
+            # Inspect & LIVE-EDIT a factory node (`grep`) `.toml` config!
+            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
+            time.sleep(0.2)
+            matrix_ipc({"action": "ui", "tab": "config", "editToml": "keep-lines"})
+            time.sleep(0.35)
+            shot("26_matrix_node_config.png")
+            matrix_ipc({"action": "ui", "editToml": False})
+            time.sleep(0.2)
+
+            # Tab-scoping check: switching to another tab MUST hide Matrix cleanly
+            run(["herdr-app", "do", "tab.new", "--name", "mx-other-tab"], check=True)
+            time.sleep(0.7)
+            other_tab, other_tid = get_active_herdr_term()
+            if other_tab:
+                tabs_to_close.append(other_tab)
+            if other_tid:
+                tids_to_clear.append(other_tid)
+            shot("27_matrix_tab_switch_hidden.png")
+
+            # Switch back to Matrix tab & click Done -> bash returns into comet-term prompt!
+            if mx_tab:
+                run(["herdr-app", "do", "tab.select", "--id", mx_tab], check=True)
+                time.sleep(0.7)
+            matrix_ipc({"action": "done", "run": False})
+            time.sleep(0.7)
+            shot("28_matrix_done_prompt.png")
+            send_key("escape")
+            time.sleep(0.15)
+            send_text("yy")
+            time.sleep(0.25)
+            mx_clip = run(["wl-paste", "--no-newline"]).stdout
+            check(
+                "mktemp" in mx_clip and "grep" in mx_clip and "wc -l" in mx_clip,
+                f"Matrix Done returned patched fan-out bash to prompt (got={mx_clip!r})",
+            )
+            send_text("i")
+            time.sleep(0.1)
+            send_key("ctrl-c")
+            time.sleep(0.15)
+
+            # Visual huge-script import test (variables, 6-stage pipeline, if/else, for, while, &&/||)
+            ipc_cmd({"op": "open-matrix-block"})
+            time.sleep(0.85)
+            huge_vis = (
+                'APP_DIR="/var/log/app"\n'
+                'export MODE="prod"\n'
+                "find . -type f -name '*.log' | grep -i error | sed 's/ERROR/ERR/g' | sort -u | head -n 10 | wc -l\n"
+                "if [ -f app.log ]; then echo found; else echo missing; fi\n"
+                'for f in *.log; do [ -e "$f" ] || continue; echo "$f"; done\n'
+                "echo step1 && echo step2 || true"
+            )
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "open_session",
+                    "session_id": "huge-vis-verify",
+                    "mode": "file",
+                    "cwd": "/tmp",
+                    "cmd": huge_vis,
+                    "start_collapsed": False,
+                },
+                "fit": True,
+            })
+            time.sleep(0.55)
+            matrix_ipc({"action": "ui", "tab": "inspector", "fit": True})
+            time.sleep(0.35)
+            shot("29_matrix_huge_script.png")
+            matrix_ipc({"action": "done", "run": False})
+            time.sleep(0.5)
+        finally:
+            try:
+                matrix_ipc({"action": "done", "run": False})
+            except Exception:
+                pass
+            try:
+                os.remove(mx_log)
+            except OSError:
+                pass
 
         st = json.loads(run(["herdr-app", "status"]).stdout)
         check(st.get("errors") == [], f"herdr-app status errors={st.get('errors')}")
