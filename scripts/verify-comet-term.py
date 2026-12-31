@@ -1851,6 +1851,46 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.35)
             shot("25m_matrix_flush_dock_borders.png")
 
+            # Visual showcase: Unix PortMode (`int`/`arg`) + `set-var` hoisting + `math` & `compare` nodes!
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "open_session",
+                    "session_id": "modes-math-cmp-vis",
+                    "mode": "scratch",
+                    "cwd": "/tmp",
+                    "cmd": f"cat {mx_log} | wc -l",
+                    "start_collapsed": False,
+                },
+            })
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "set-var", "gx": 42, "gy": 2}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "name", "value": "COUNT"}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 2, "from_port": "out", "to_node": 3, "to_port": "arg:value"}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "math", "gx": 64, "gy": 2}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "op", "value": "*"}})
+            time.sleep(0.15)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "b", "value": "2"}})
+            time.sleep(0.15)
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 3, "from_port": "value", "to_node": 4, "to_port": "arg:a"}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "compare", "gx": 64, "gy": 15}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "op", "value": ">"}})
+            time.sleep(0.15)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "b", "value": "10"}})
+            time.sleep(0.15)
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 3, "from_port": "value", "to_node": 5, "to_port": "arg:a"}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "select", "node_ids": [5], "wire_ids": []})
+            matrix_ipc({"action": "ui", "cat": "variables", "tab": "inspector", "fit": True})
+            time.sleep(0.35)
+            shot("25n_matrix_math_compare_var_hoist.png")
+
             matrix_ipc({"action": "done", "run": False})
             time.sleep(0.5)
 
