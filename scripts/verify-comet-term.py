@@ -1533,8 +1533,12 @@ def run_visual(shots_dir, use_os_keys=False):
         send_key("escape")
         time.sleep(0.15)
         send_text("yy")
-        time.sleep(0.25)
-        drop_clip = run(["wl-paste", "--no-newline"]).stdout
+        drop_clip = ""
+        for _ in range(6):
+            time.sleep(0.2)
+            drop_clip = run(["wl-paste", "--no-newline"]).stdout
+            if drop_clip == "/tmp/alpha.txt '/tmp/my file (1)*.txt' ":
+                break
         check(
             drop_clip == "/tmp/alpha.txt '/tmp/my file (1)*.txt' ",
             f"dropped paths refused control chars & quoted literal globs/spaces (got={drop_clip!r})",
@@ -1706,8 +1710,12 @@ def run_visual(shots_dir, use_os_keys=False):
             send_key("escape")
             time.sleep(0.15)
             send_text("yy")
-            time.sleep(0.25)
-            mx_clip = run(["wl-paste", "--no-newline"]).stdout
+            mx_clip = ""
+            for _ in range(6):
+                time.sleep(0.2)
+                mx_clip = run(["wl-paste", "--no-newline"]).stdout
+                if "mktemp" in mx_clip and "grep" in mx_clip and "wc -l" in mx_clip:
+                    break
             check(
                 "mktemp" in mx_clip and "grep" in mx_clip and "wc -l" in mx_clip,
                 f"Matrix Done returned patched fan-out bash to prompt (got={mx_clip!r})",
@@ -1744,6 +1752,59 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "tab": "inspector", "fit": True})
             time.sleep(0.35)
             shot("29_matrix_huge_script.png")
+
+            # Visual Milestones A & B showcase: Blocks shelf + Sub-Grid block + Solo (`s`) + Universal Scope (`status`) + Pre-Cord stub!
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "open_session",
+                    "session_id": "subgrid-solo-vis",
+                    "mode": "scratch",
+                    "cwd": "/tmp",
+                    "cmd": None,
+                },
+            })
+            time.sleep(0.25)
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "drop_terminal_block",
+                    "block_id": 99,
+                    "cmd": f"cat {mx_log}",
+                    "cwd": "/var/log",
+                    "spool_path": mx_log,
+                    "gx": 2,
+                    "gy": 6,
+                },
+            })
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "keep-lines", "target_node": 1, "target_port": "out", "target_side": "out"}})
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "text", "value": "error"}})
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "count-lines", "target_node": 2, "target_port": "out", "target_side": "out"}})
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "probe", "gx": 22, "gy": 18}})
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 1, "from_port": "status", "to_node": 4, "to_port": "in"}})
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "print", "gx": 2, "gy": 18}})
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "text", "value": "$DEPLOY_ENV"}})
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_solo", "node_id": 2}, "fit": True})
+            time.sleep(0.35)
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            matrix_ipc({"action": "ui", "cat": "blocks", "tab": "inspector", "fit": True})
+            time.sleep(0.35)
+            shot("25i_matrix_subgrid_solo_precords.png")
+
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_solo", "node_id": None}, "fit": True})
+            time.sleep(0.25)
+            matrix_ipc({"action": "select", "node_ids": [1], "wire_ids": []})
+            time.sleep(0.3)
+            shot("25j_matrix_subgrid_inspector.png")
+
             matrix_ipc({"action": "done", "run": False})
             time.sleep(0.5)
         finally:
