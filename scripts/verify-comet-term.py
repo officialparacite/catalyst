@@ -1438,11 +1438,127 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(2.1)
         shot("13b_heap_idle_clean.png")
 
+        print("\n=== VISUAL 12: DIFF ACROSS TABS, FILES FOCUS, DROP & ^b w NAVIGATE ===")
+        # 12a. Diff mode persists across tab switch (reg-1 -> reg-2 -> reg-1)
+        run([BIN, "exec", "--terminal", tid1, "--text", "seq 1 5"], check=True)
+        time.sleep(0.55)
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("K")
+        time.sleep(0.25)
+        send_text("|")
+        time.sleep(0.15)
+        send_text("sed 's/^1$/ONE/'")
+        time.sleep(0.15)
+        send_key("enter")
+        time.sleep(0.7)
+        send_text("d")
+        time.sleep(0.5)
+        run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
+        time.sleep(0.45)
+        run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
+        time.sleep(0.7)
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("K")
+        time.sleep(0.25)
+        send_text("j")
+        time.sleep(0.15)
+        send_text("y")
+        time.sleep(0.25)
+        diff_after_switch = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(diff_after_switch == "-1", f"diff mode persisted across tab switch (line 2={diff_after_switch!r})")
+        shot("20_diff_persisted_across_tabs.png")
+        send_text("q")
+        time.sleep(0.2)
+
+        # 12b. Files focus round-trip (^b F -> ^b l -> ^b h -> drop paths -> ^b h -> ^b S)
+        run(["herdr-app", "do", "ram.files"], check=True)
+        time.sleep(0.45)
+        shot("21_files_focused.png")
+        run(["herdr-app", "do", "mod.open", "--name", "prefix"], check=True)
+        time.sleep(0.25)
+        run(["herdr-app", "do", "prefix.pane.go:right"], check=True)
+        time.sleep(0.5)
+        shot("21b_ctrlb_l_modern_term.png")
+        run(["herdr-app", "do", "mod.open", "--name", "prefix"], check=True)
+        time.sleep(0.25)
+        run(["herdr-app", "do", "prefix.pane.go:left"], check=True)
+        time.sleep(0.5)
+        shot("21c_ctrlb_h_back_to_files.png")
+
+        # 12c. Drop paths into modern term while Files had focus: inserts shell-quoted paths & focuses modern term
+        import base64 as _b64
+        drop_payload = _b64.urlsafe_b64encode(
+            json.dumps({"op": "drop", "paths": ["/tmp/alpha.txt", "/tmp/my file (1).txt"]}).encode()
+        ).decode().rstrip("=")
+        run(["herdr-app", "do", f"comet-term.ipc:{drop_payload}"], check=True)
+        time.sleep(0.45)
+        shot("22_drop_paths_focused.png")
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("yy")
+        time.sleep(0.25)
+        drop_clip = run(["wl-paste", "--no-newline"]).stdout
+        check(
+            drop_clip == "/tmp/alpha.txt '/tmp/my file (1).txt' ",
+            f"dropped paths shell-quoted into prompt (got={drop_clip!r})",
+        )
+        send_text("i")
+        time.sleep(0.1)
+        send_key("ctrl-c")
+        time.sleep(0.15)
+        run(["herdr-app", "do", "mod.open", "--name", "prefix"], check=True)
+        time.sleep(0.25)
+        run(["herdr-app", "do", "prefix.ram.stack"], check=True)
+        time.sleep(0.45)
+
+        # 12d. ^b w navigate across spaces: modern term must NOT steal focus while navigating, and regains focus on stay
+        sp_before_nav = json.loads(run(["herdr-app", "status"]).stdout).get("space")
+        ls_all = json.loads(run(["herdr-app", "ls"]).stdout)
+        if len(ls_all.get("spaces", [])) >= 2:
+            run(["herdr-app", "do", "mod.open", "--name", "prefix"], check=True)
+            time.sleep(0.25)
+            run(["herdr-app", "do", "prefix.navigate"], check=True)
+            time.sleep(0.3)
+            run(["herdr-app", "do", "prefix.pane.go:down"], check=True)
+            time.sleep(0.45)
+            sp_nav_down = json.loads(run(["herdr-app", "status"]).stdout).get("space")
+            check(sp_nav_down != sp_before_nav, f"^b w j stepped to another space ({sp_nav_down} != {sp_before_nav})")
+            run(["herdr-app", "do", "prefix.pane.go:up"], check=True)
+            time.sleep(0.55)
+            st_nav_modern = json.loads(run(["herdr-app", "status"]).stdout)
+            check(
+                st_nav_modern.get("space") == sp_before_nav and "prefix" in st_nav_modern.get("overlays", []),
+                f"^b w stayed open over modern term space (overlays={st_nav_modern.get('overlays')})",
+            )
+            shot("23_nav_modern_no_steal.png")
+            run(["herdr-app", "do", "prefix.pane.go:down"], check=True)
+            time.sleep(0.4)
+            sp_nav_down2 = json.loads(run(["herdr-app", "status"]).stdout).get("space")
+            check(sp_nav_down2 != sp_before_nav, "^b w still moved away from modern term on second j")
+            run(["herdr-app", "do", "prefix.pane.go:up"], check=True)
+            time.sleep(0.45)
+            run(["herdr-app", "do", "prefix.stay"], check=True)
+            time.sleep(0.55)
+            st_after_nav = json.loads(run(["herdr-app", "status"]).stdout)
+            check("prefix" not in st_after_nav.get("overlays", []), f"^b w closed cleanly on stay (overlays={st_after_nav.get('overlays')})")
+            shot("23b_nav_after_stay_focused.png")
+
         st = json.loads(run(["herdr-app", "status"]).stdout)
         check(st.get("errors") == [], f"herdr-app status errors={st.get('errors')}")
         print(f"\nVISUAL SUMMARY: {len(fails)} failure(s)")
         return len(fails) == 0
     finally:
+        try:
+            st_fin = json.loads(run(["herdr-app", "status"]).stdout)
+            if "prefix" in st_fin.get("overlays", []):
+                run(["herdr-app", "do", "mod.open", "--name", "prefix"])
+                time.sleep(0.2)
+            run(["herdr-app", "do", "ram.stack"])
+            time.sleep(0.2)
+        except Exception:
+            pass
         for t in tabs_to_close:
             if t:
                 run(["herdr-app", "do", "tab.close", "--id", t])
