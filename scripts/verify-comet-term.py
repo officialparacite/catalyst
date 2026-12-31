@@ -1891,6 +1891,52 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.35)
             shot("25n_matrix_math_compare_var_hoist.png")
 
+            # Visual showcase: Checkpoint 1 — Extra flags + `--help` chips + Dry-Run Effects Ledger & unified file diff!
+            cp1_dir = "/tmp/mx_vis_cp1"
+            os.makedirs(cp1_dir, exist_ok=True)
+            with open(os.path.join(cp1_dir, "errors.log"), "w") as f_cp1:
+                f_cp1.write("10:00 ERROR legacy_timeout\n10:02 error db_timeout\n")
+            with open(os.path.join(cp1_dir, "stale.tmp"), "w") as f_cp1:
+                f_cp1.write("tmp\n")
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "open_session",
+                    "session_id": "cp1-effects-vis",
+                    "mode": "scratch",
+                    "cwd": cp1_dir,
+                    "cmd": f"cat {mx_log} | grep -i error | head -n 3",
+                    "start_collapsed": False,
+                },
+            })
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "extra_flags", "value": "-n --color=never"}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "save-copy", "target_node": 3, "target_port": "out", "target_side": "out"}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "file", "value": "errors.log"}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "make-dir", "gx": 2, "gy": 16}})
+            time.sleep(0.15)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "path", "value": "dist/out"}})
+            time.sleep(0.15)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "command", "gx": 24, "gy": 16}})
+            time.sleep(0.15)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 6, "field": "raw", "value": "rm *.tmp"}})
+            time.sleep(0.25)
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            matrix_ipc({"action": "ui", "cat": "shell", "tab": "inspector", "liveOutTab": "effects", "fit": True})
+            time.sleep(0.35)
+            shot("25o_matrix_effects_ledger_diff.png")
+
+            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
+            matrix_ipc({"action": "ui", "showFlagHints": True})
+            time.sleep(0.55)
+            shot("25p_matrix_extra_flags_help.png")
+            matrix_ipc({"action": "ui", "showFlagHints": False, "liveOutTab": "output"})
+            import shutil as _sh_cp1
+            _sh_cp1.rmtree(cp1_dir, ignore_errors=True)
+
             matrix_ipc({"action": "done", "run": False})
             time.sleep(0.5)
 
