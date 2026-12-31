@@ -1614,12 +1614,26 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.35)
             shot("25b_matrix_zoom_grid_and_search.png")
 
-            # Verify wide zoom-out true Bitwig uniform vector scaling (34%, Grid 64px) + wire-only selection
+            # Verify wide zoom-out true Bitwig uniform vector scaling (34%, Grid 128px) + wire-only selection
             matrix_ipc({"action": "ui", "query": "", "zoom": 0.34, "inspectorWidth": 340})
             time.sleep(0.25)
             matrix_ipc({"action": "select", "node_ids": [], "wire_ids": [1]})
             time.sleep(0.3)
             shot("25c_matrix_zoom_out_vector.png")
+
+            # Verify live Scope (probe) oscilloscope spliced onto wire + Live Output Inspector + Quick-Add popup!
+            matrix_ipc({"action": "cmd", "payload": {"op": "insert_node_on_wire", "node_type": "probe", "wire_id": 1}, "fit": True})
+            time.sleep(0.45)
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            time.sleep(0.25)
+            shot("25e_matrix_scope_oscilloscope.png")
+            matrix_ipc({"action": "ui", "quickAdd": True})
+            time.sleep(0.25)
+            shot("25f_matrix_quick_add.png")
+            matrix_ipc({"action": "ui", "quickAdd": False})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "undo"}, "fit": True})
+            time.sleep(0.3)
 
             # Verify centered Delete Confirmation Modal dialog
             matrix_ipc({"action": "ui", "fit": True, "deleteModal": {"nodeType": "top-errors", "name": "Top errors"}})
