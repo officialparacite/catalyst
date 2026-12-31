@@ -1584,7 +1584,7 @@ def run_visual(shots_dir, use_os_keys=False):
         mx_log = "/tmp/mx_vis_verify.log"
         with open(mx_log, "w") as _mf:
             _mf.write(
-                "10:00 ERROR db_timeout\n"
+                "10:00 ERROR db_timeout_exact_utf8_edge_🔥🚀📁_emoji_ok\n"
                 "10:01 INFO ok\n"
                 "10:02 error db_timeout\n"
                 "10:03 Error net_drop\n"
@@ -1645,14 +1645,19 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "runHere": True})
             time.sleep(0.45)
             shot("25e_matrix_scope_oscilloscope.png")
-            # Bypass grep -> Run Here again -> verify Run-to-Run Diff tab + scrollable Inspector + scrollable Output!
-            matrix_ipc({"action": "cmd", "payload": {"op": "toggle_bypass", "node_id": 2}})
+            # Group Mute grep + wc via Inspector `set_bypass` -> Run Here again -> verify grayed-out muted cards + Run-to-Run Diff + multi-select Mute button!
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_bypass", "node_ids": [2, 3], "bypassed": True}})
             time.sleep(0.35)
             matrix_ipc({"action": "ui", "runHere": True})
             time.sleep(0.45)
-            matrix_ipc({"action": "ui", "liveOutTab": "diff", "liveOutScroll": 2, "inspScrollTarget": "bottom"})
+            matrix_ipc({"action": "ui", "liveOutTab": "diff", "liveOutScroll": 0, "inspScrollTarget": "bottom"})
             time.sleep(0.35)
             shot("25g_matrix_bypass_run_diff_scroll.png")
+            # Select both muted nodes to verify Multi-Selection `⏻ Unmute 2 [m]` button in Inspector!
+            matrix_ipc({"action": "select", "node_ids": [2, 3], "wire_ids": []})
+            time.sleep(0.3)
+            shot("25h_matrix_group_mute_inspector.png")
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
             matrix_ipc({"action": "ui", "liveOutTab": "output", "liveOutScroll": 0, "inspScrollTarget": 0})
             time.sleep(0.15)
             matrix_ipc({"action": "cmd", "payload": {"op": "undo"}})
