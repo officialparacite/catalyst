@@ -1937,6 +1937,68 @@ def run_visual(shots_dir, use_os_keys=False):
             import shutil as _sh_cp1
             _sh_cp1.rmtree(cp1_dir, ignore_errors=True)
 
+            # Visual showcase: Checkpoint 2 — Power Pack (`awk`/`jq` code-faceplates + recipes, `fzf` mock picker, `cut`, `write >`, `curl`)!
+            cp2_dir = "/tmp/mx_vis_cp2"
+            os.makedirs(cp2_dir, exist_ok=True)
+            with open(os.path.join(cp2_dir, "picked.txt"), "w") as f_cp2:
+                f_cp2.write("legacy.log\n")
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "open_session",
+                    "session_id": "cp2-awk-jq-vis",
+                    "mode": "scratch",
+                    "cwd": cp2_dir,
+                    "cmd": None,
+                },
+            })
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "print", "gx": 2, "gy": 2}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 1, "field": "text", "value": "10,alpha\n25,beta\n5,gamma"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "awk", "gx": 22, "gy": 2}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_fields", "node_id": 2, "fields": {"sep": ",", "program": "{ s += $1 } END { print s }"}}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 1, "from_port": "out", "to_node": 2, "to_port": "in"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "print", "gx": 2, "gy": 15}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "text", "value": '[{"name":"alpha"},{"name":"beta"}]'}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "jq", "gx": 22, "gy": 15}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "filter", "value": ".[] | .name"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 3, "from_port": "out", "to_node": 4, "to_port": "in"}})
+            time.sleep(0.35)
+            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
+            matrix_ipc({"action": "ui", "cat": "text", "tab": "inspector", "fit": True})
+            time.sleep(0.35)
+            shot("25q_matrix_power_pack_awk_jq_recipes.png")
+
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "open_session",
+                    "session_id": "cp2-fzf-write-vis",
+                    "mode": "scratch",
+                    "cwd": cp2_dir,
+                    "cmd": None,
+                },
+            })
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "print", "gx": 2, "gy": 2}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 1, "field": "text", "value": "src/main.rs:12:err\nsrc/ops.rs:48:warn\nsrc/graph.rs:99:ok"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "fzf", "gx": 22, "gy": 2}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 1, "from_port": "out", "to_node": 2, "to_port": "in"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "mock_pick", "value": 1}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "cut-cols", "gx": 42, "gy": 2}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 2, "from_port": "out", "to_node": 3, "to_port": "in"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "write-file", "gx": 62, "gy": 2}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "file", "value": "picked.txt"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 3, "from_port": "out", "to_node": 4, "to_port": "in"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "curl", "gx": 2, "gy": 15}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "method", "value": "POST"}})
+            time.sleep(0.4)
+            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
+            matrix_ipc({"action": "ui", "cat": "io", "tab": "inspector", "fit": True})
+            time.sleep(0.35)
+            shot("25r_matrix_fzf_mock_write_curl.png")
+            _sh_cp1.rmtree(cp2_dir, ignore_errors=True)
+
             matrix_ipc({"action": "done", "run": False})
             time.sleep(0.5)
 
