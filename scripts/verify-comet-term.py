@@ -1999,6 +1999,68 @@ def run_visual(shots_dir, use_os_keys=False):
             shot("25r_matrix_fzf_mock_write_curl.png")
             _sh_cp1.rmtree(cp2_dir, ignore_errors=True)
 
+            # Visual showcase: Checkpoint 3 — True Nested Sub-Grids (`for` Iteration Scrubber, `if/else` THEN/ELSE lanes, `fn()`, `rg-fzf` import)!
+            cp3_dir = "/tmp/mx_vis_cp3"
+            os.makedirs(cp3_dir, exist_ok=True)
+            with open(os.path.join(cp3_dir, "alpha.log"), "w") as f3:
+                f3.write("INFO alpha service ok\n")
+            with open(os.path.join(cp3_dir, "beta.log"), "w") as f3:
+                f3.write("ERROR beta timeout 504\nWARN beta retry\n")
+            with open(os.path.join(cp3_dir, "gamma.log"), "w") as f3:
+                f3.write("INFO gamma healthy\n")
+
+            # Shot 25s: Inside `for f in *.log` Sub-Grid with Iteration Scrubber on `beta.log` (2/3) feeding live `cat "$f"` -> `grep` -> `Scope`!
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "open_session",
+                    "session_id": "cp3-loop-subgrid-vis",
+                    "mode": "scratch",
+                    "cwd": cp3_dir,
+                    "cmd": 'for f in *.log; do [ -e "$f" ] || continue; cat "$f" | grep -i beta; done',
+                },
+            })
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "dive_subgrid", "node_id": 1, "lane": None}, "fit": True})
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_subgrid_iter", "index": 1}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "probe", "gx": 44, "gy": 2}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 2, "from_port": "out", "to_node": 3, "to_port": "in"}})
+            time.sleep(0.35)
+            matrix_ipc({"action": "ui", "cat": "loops", "tab": "inspector", "fit": True})
+            time.sleep(0.35)
+            shot("25s_matrix_subgrid_loop_scrubber.png")
+
+            # Shot 25t: Root canvas of an `rg-fzf`-style script with `fn()` (`die()`), `for cmd in rg fzf bat jq`, and `if` (`● THEN` active pill + `↘ Dive` buttons)!
+            rg_vis_src = (
+                'die() {\n  echo "error: $1" >&2\n  exit 1\n}\n'
+                'for cmd in rg fzf bat jq; do echo "$cmd"; done\n'
+                'if [ -f alpha.log ]; then cat alpha.log | grep -i alpha; else echo missing; fi\n'
+            )
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "open_session",
+                    "session_id": "cp3-if-fn-vis",
+                    "mode": "scratch",
+                    "cwd": cp3_dir,
+                    "cmd": rg_vis_src,
+                },
+            })
+            time.sleep(0.3)
+            matrix_ipc({"action": "select", "node_ids": [3], "wire_ids": []})
+            matrix_ipc({"action": "ui", "cat": "shell", "tab": "inspector", "fit": True})
+            time.sleep(0.35)
+            shot("25t_matrix_subgrid_if_lanes_and_fn.png")
+
+            # Shot 25u: Inside `if` Sub-Grid showing `Root › if [ -f alpha.log ] [THEN]` breadcrumb + live `● THEN` / `ELSE` lane tabs!
+            matrix_ipc({"action": "cmd", "payload": {"op": "dive_subgrid", "node_id": 3, "lane": "then"}, "fit": True})
+            time.sleep(0.35)
+            matrix_ipc({"action": "ui", "cat": "conditions", "tab": "inspector", "fit": True})
+            time.sleep(0.35)
+            shot("25u_matrix_subgrid_if_then_else.png")
+            _sh_cp1.rmtree(cp3_dir, ignore_errors=True)
+
             matrix_ipc({"action": "done", "run": False})
             time.sleep(0.5)
 
