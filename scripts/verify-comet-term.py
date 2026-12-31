@@ -1438,8 +1438,8 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(2.1)
         shot("13b_heap_idle_clean.png")
 
-        print("\n=== VISUAL 12: DIFF ACROSS TABS, FILES FOCUS, DROP & ^b w NAVIGATE ===")
-        # 12a. Diff mode persists across tab switch (reg-1 -> reg-2 -> reg-1)
+        print("\n=== VISUAL 12: TAB STATE PERSISTENCE, FILES FOCUS, DROP HARDENING & ^b w NAVIGATE ===")
+        # 12a. Diff mode, cursor, Block Mode & fullscreen persist across tab switch (reg-1 -> reg-2 -> reg-1)
         run([BIN, "exec", "--terminal", tid1, "--text", "seq 1 5"], check=True)
         time.sleep(0.55)
         send_key("escape")
@@ -1454,21 +1454,46 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(0.7)
         send_text("d")
         time.sleep(0.5)
+        # Move diff cursor to line 2 (`-1`) and enter fullscreen before switching tabs
+        send_text("j")
+        time.sleep(0.15)
+        send_text("f")
+        time.sleep(0.35)
         run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
         time.sleep(0.45)
         run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
-        time.sleep(0.7)
-        send_key("escape")
-        time.sleep(0.15)
-        send_text("K")
-        time.sleep(0.25)
-        send_text("j")
-        time.sleep(0.15)
+        time.sleep(0.75)
+        # Should ALREADY be back in fullscreen Block Mode with diff on AND cursor still on line 2 (`-1`)!
         send_text("y")
         time.sleep(0.25)
         diff_after_switch = run(["wl-paste", "--no-newline"]).stdout.strip()
-        check(diff_after_switch == "-1", f"diff mode persisted across tab switch (line 2={diff_after_switch!r})")
+        check(diff_after_switch == "-1", f"diff + cursor + Block Mode + fullscreen persisted across tab switch (line 2={diff_after_switch!r})")
         shot("20_diff_persisted_across_tabs.png")
+        # Exit fullscreen + diff, apply / filter + cursor, verify filter + cursor persist across tab switch too!
+        send_text("f")
+        time.sleep(0.25)
+        send_text("d")
+        time.sleep(0.25)
+        send_text("c")
+        time.sleep(0.35)
+        send_text("/")
+        time.sleep(0.15)
+        send_text("[24]")
+        time.sleep(0.2)
+        send_key("enter")
+        time.sleep(0.2)
+        send_text("gg")
+        time.sleep(0.15)
+        run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
+        time.sleep(0.4)
+        run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
+        time.sleep(0.65)
+        send_text("y")
+        time.sleep(0.25)
+        flt_after_switch = run(["wl-paste", "--no-newline"]).stdout.strip()
+        check(flt_after_switch == "2", f"block / filter + cursor + Block Mode persisted across tab switch (got={flt_after_switch!r})")
+        send_text("c")
+        time.sleep(0.2)
         send_text("q")
         time.sleep(0.2)
 
@@ -1487,10 +1512,15 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(0.5)
         shot("21c_ctrlb_h_back_to_files.png")
 
-        # 12c. Drop paths into modern term while Files had focus: inserts shell-quoted paths & focuses modern term
+        # 12c. Drop paths: refuses control characters, quotes spaces/globs, & focuses modern term
         import base64 as _b64
+        bad_drop = _b64.urlsafe_b64encode(
+            json.dumps({"op": "drop", "paths": ["/tmp/evil\nrm -rf /", "/tmp/esc\x1b[31m.txt", "/tmp/nul\x00x"]}).encode()
+        ).decode().rstrip("=")
+        run(["herdr-app", "do", f"comet-term.ipc:{bad_drop}"], check=True)
+        time.sleep(0.3)
         drop_payload = _b64.urlsafe_b64encode(
-            json.dumps({"op": "drop", "paths": ["/tmp/alpha.txt", "/tmp/my file (1).txt"]}).encode()
+            json.dumps({"op": "drop", "paths": ["/tmp/alpha.txt", "/tmp/my file (1)*.txt", "/tmp/bad\rpath"]}).encode()
         ).decode().rstrip("=")
         run(["herdr-app", "do", f"comet-term.ipc:{drop_payload}"], check=True)
         time.sleep(0.45)
@@ -1501,8 +1531,8 @@ def run_visual(shots_dir, use_os_keys=False):
         time.sleep(0.25)
         drop_clip = run(["wl-paste", "--no-newline"]).stdout
         check(
-            drop_clip == "/tmp/alpha.txt '/tmp/my file (1).txt' ",
-            f"dropped paths shell-quoted into prompt (got={drop_clip!r})",
+            drop_clip == "/tmp/alpha.txt '/tmp/my file (1)*.txt' ",
+            f"dropped paths refused control chars & quoted literal globs/spaces (got={drop_clip!r})",
         )
         send_text("i")
         time.sleep(0.1)
