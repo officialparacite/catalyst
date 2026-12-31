@@ -1805,8 +1805,51 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.3)
             shot("25j_matrix_subgrid_inspector.png")
 
+            # Verify direct inline typing inside a node card (`Input.new` inside grep card) & Close Confirmation Modal!
+            matrix_ipc({"action": "ui", "zoom": 0.9, "inlineEdit": {"nodeId": 2, "field": "text"}})
+            time.sleep(0.35)
+            shot("25k_matrix_inline_node_edit.png")
+            matrix_ipc({"action": "ui", "inlineEdit": False, "closeModal": True})
+            time.sleep(0.3)
+            shot("25l_matrix_close_modal.png")
+            matrix_ipc({"action": "ui", "closeModal": False})
+            time.sleep(0.2)
+
             matrix_ipc({"action": "done", "run": False})
             time.sleep(0.5)
+
+            # Verify comet-term prompt selection highlight + copy + backspace deletion!
+            send_key("ctrl-c")
+            time.sleep(0.15)
+            send_text("echo hello_world_select")
+            time.sleep(0.15)
+            ipc_cmd({"op": "select-prompt", "start": 5, "end": 16})
+            time.sleep(0.25)
+            shot("28b_prompt_text_selection.png")
+            send_key("ctrl-c")
+            sel_clip = ""
+            for _ in range(6):
+                time.sleep(0.15)
+                sel_clip = run(["wl-paste", "--no-newline"]).stdout
+                if sel_clip == "hello_world":
+                    break
+            check(sel_clip == "hello_world", f"Ctrl+C copied highlighted prompt selection (got={sel_clip!r})")
+            send_key("backspace")
+            time.sleep(0.15)
+            send_key("escape")
+            time.sleep(0.15)
+            send_text("yy")
+            after_del = ""
+            for _ in range(6):
+                time.sleep(0.15)
+                after_del = run(["wl-paste", "--no-newline"]).stdout
+                if after_del == "echo _select":
+                    break
+            check(after_del == "echo _select", f"Backspace deleted highlighted prompt selection cleanly (got={after_del!r})")
+            send_text("i")
+            time.sleep(0.1)
+            send_key("ctrl-c")
+            time.sleep(0.15)
         finally:
             try:
                 matrix_ipc({"action": "done", "run": False})
