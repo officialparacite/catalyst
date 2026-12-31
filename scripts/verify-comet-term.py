@@ -1815,6 +1815,42 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "closeModal": False})
             time.sleep(0.2)
 
+            # Visual showcase: Bitwig flush module-on-module docking + thick colored outer borders (no top line!) + Effect card!
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "open_session",
+                    "session_id": "dock-borders-vis",
+                    "mode": "scratch",
+                    "cwd": "/tmp",
+                    "cmd": "echo alpha | wc -l",
+                    "start_collapsed": False,
+                },
+            })
+            time.sleep(0.25)
+            matrix_ipc({
+                "action": "cmd",
+                "payload": {
+                    "op": "dock_module",
+                    "node_id": None,
+                    "node_type": "keep-lines",
+                    "target_node": 2,
+                    "side": "left",
+                    "auto_wire": True,
+                },
+            })
+            time.sleep(0.25)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "text", "value": "alpha"}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "make-dir", "gx": 2, "gy": 18}})
+            time.sleep(0.2)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "path", "value": "dist/out"}})
+            time.sleep(0.25)
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            matrix_ipc({"action": "ui", "cat": "all", "tab": "inspector", "fit": True})
+            time.sleep(0.35)
+            shot("25m_matrix_flush_dock_borders.png")
+
             matrix_ipc({"action": "done", "run": False})
             time.sleep(0.5)
 
