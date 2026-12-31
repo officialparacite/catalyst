@@ -1583,7 +1583,25 @@ def run_visual(shots_dir, use_os_keys=False):
         # 13. Matrix modular visual canvas: Block Enter -> pinned spool -> Bitwig port-drop + fan-out -> .toml config -> tab scoping -> Done returns bash to prompt
         mx_log = "/tmp/mx_vis_verify.log"
         with open(mx_log, "w") as _mf:
-            _mf.write("10:00 ERROR db_timeout\n10:01 INFO ok\n10:02 error db_timeout\n10:03 Error net_drop\n")
+            _mf.write(
+                "10:00 ERROR db_timeout\n"
+                "10:01 INFO ok\n"
+                "10:02 error db_timeout\n"
+                "10:03 Error net_drop\n"
+                "10:04 ERROR auth_fail\n"
+                "10:05 ERROR cache_miss\n"
+                "10:06 INFO health_ok\n"
+                "10:07 ERROR disk_slow\n"
+                "10:08 ERROR queue_full\n"
+                "10:09 ERROR tls_reset\n"
+                "10:10 ERROR worker_oom\n"
+                "10:11 INFO ping_ok\n"
+                "10:12 ERROR shard_lag\n"
+                "10:13 ERROR rpc_retry\n"
+                "10:14 ERROR dns_nx\n"
+                "10:15 ERROR pool_empty\n"
+                "10:16 INFO ready\n"
+            )
         try:
             mx_tab, _ = get_active_herdr_term()
             send_text(f"cat {mx_log}")
@@ -1621,12 +1639,24 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.3)
             shot("25c_matrix_zoom_out_vector.png")
 
-            # Verify live Scope (probe) oscilloscope spliced onto wire + Live Output Inspector + Quick-Add popup!
+            # Verify live Scope (probe) oscilloscope spliced onto wire + Run Here inside Matrix + Bypass + Diff + Quick-Add!
             matrix_ipc({"action": "cmd", "payload": {"op": "insert_node_on_wire", "node_type": "probe", "wire_id": 1}, "fit": True})
             time.sleep(0.45)
-            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
-            time.sleep(0.25)
+            matrix_ipc({"action": "ui", "runHere": True})
+            time.sleep(0.45)
             shot("25e_matrix_scope_oscilloscope.png")
+            # Bypass grep -> Run Here again -> verify Run-to-Run Diff tab + scrollable Inspector + scrollable Output!
+            matrix_ipc({"action": "cmd", "payload": {"op": "toggle_bypass", "node_id": 2}})
+            time.sleep(0.35)
+            matrix_ipc({"action": "ui", "runHere": True})
+            time.sleep(0.45)
+            matrix_ipc({"action": "ui", "liveOutTab": "diff", "liveOutScroll": 2, "inspScrollTarget": "bottom"})
+            time.sleep(0.35)
+            shot("25g_matrix_bypass_run_diff_scroll.png")
+            matrix_ipc({"action": "ui", "liveOutTab": "output", "liveOutScroll": 0, "inspScrollTarget": 0})
+            time.sleep(0.15)
+            matrix_ipc({"action": "cmd", "payload": {"op": "undo"}})
+            time.sleep(0.25)
             matrix_ipc({"action": "ui", "quickAdd": True})
             time.sleep(0.25)
             shot("25f_matrix_quick_add.png")
