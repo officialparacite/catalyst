@@ -1690,6 +1690,25 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "closeModal": False})
             time.sleep(0.2)
 
+            # Shot 25g: Disconnect wire into OUT (node 3) -> Inspector immediately clears stale RUN OUTPUT,
+            #           dims unrouted nodes, shows "Nothing wired to OUT", and clears Run button dot!
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            matrix_ipc({"action": "disconnect_to_node", "node_id": 3, "fit": True})
+            time.sleep(0.4)
+            shot("25g_matrix_out_disconnected.png")
+
+            # Shot 25h: Close Matrix (preserving saved session) & re-open the SAME terminal block ->
+            #           MUST resume with OUT still disconnected (never auto-rewired)!
+            matrix_ipc({"action": "close_keep"})
+            time.sleep(0.6)
+            ipc_cmd({"op": "open-matrix-block"})
+            time.sleep(0.95)
+            shot("25h_matrix_resumed_out_disconnected.png")
+
+            # Undo disconnect so `OUT` is wired again before verifying `Done` returns the grep pipeline!
+            matrix_ipc({"action": "cmd", "payload": {"op": "undo"}, "fit": True})
+            time.sleep(0.35)
+
             # Tab-scoping check: switching to another tab MUST hide Matrix cleanly
             run(["herdr-app", "do", "tab.new", "--name", "mx-other-tab"], check=True)
             time.sleep(0.7)
