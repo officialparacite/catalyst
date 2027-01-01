@@ -1822,15 +1822,93 @@ def run_visual(shots_dir, use_os_keys=False):
                 f"Embedded Neovim fullscreen split kept exact same live tid with zero restart (state={nv3})",
             )
 
-            # Restore back to floating and close cleanly!
+            # Restore back to floating and test Phase 4:
+            #   1) Corner-grip floating window resize on same live tid
+            #   2) Explicit-save-only (`● unsaved · :w` badge, NO auto-save on tab switch!)
+            #   3) Tab-scoped visibility (hides on tab switch with zero overlay bleed, restores same tid on return!)
+            #   4) Unsaved-changes confirmation bar (`Save & Close` / `Discard & Close` / `Cancel`)
             matrix_ipc({"action": "nvim_editor", "op": "toggle_fullscreen", "dumpTo": nv_dump})
             time.sleep(0.35)
+            matrix_ipc({"action": "nvim_editor", "op": "tab", "tab": "bash", "dumpTo": nv_dump})
+            time.sleep(0.4)
+
+            # 4.1 Floating resize keeps exact same live tid
+            matrix_ipc({"action": "nvim_editor", "op": "resize", "width": 820, "height": 530, "done": True, "dumpTo": nv_dump})
+            time.sleep(0.45)
+            nv_rsz = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            check(
+                nv_rsz.get("open") is True
+                and nv_rsz.get("tid") == nv1.get("tid")
+                and nv_rsz.get("width") == 820
+                and nv_rsz.get("height") == 530,
+                f"Embedded Neovim resized to 820x530 keeping exact same live tid (state={nv_rsz})",
+            )
+
+            # 4.2 Explicit-save-only: edit in memory WITHOUT :w -> dirty=True, tab switch does NOT auto-save!
+            run_sh_path = os.path.join(bdir_grep, "run.sh")
+            marker = "# p4_unsaved_marker_771"
+            matrix_ipc({"action": "nvim_editor", "op": "send_keys", "keys": f"<Esc>Go{marker}<Esc>", "dumpTo": nv_dump})
+            time.sleep(0.55)
+            nv_dirty = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            check(
+                nv_dirty.get("dirty") is True and nv_dirty.get("tid") == nv1.get("tid"),
+                f"Unsaved Neovim edit flagged dirty=True via state hook (state={nv_dirty})",
+            )
+            # Switch tab bash -> kdl -> bash: MUST remain dirty and MUST NOT write marker to disk!
+            matrix_ipc({"action": "nvim_editor", "op": "tab", "tab": "kdl", "dumpTo": nv_dump})
+            time.sleep(0.45)
+            matrix_ipc({"action": "nvim_editor", "op": "tab", "tab": "bash", "dumpTo": nv_dump})
+            time.sleep(0.45)
+            nv_after_tab = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            disk_during = open(run_sh_path, "r", encoding="utf-8").read() if os.path.isfile(run_sh_path) else ""
+            check(
+                nv_after_tab.get("dirty") is True and marker not in disk_during,
+                f"Tab switch did NOT auto-save (dirty={nv_after_tab.get('dirty')}, marker_on_disk={marker in disk_during})",
+            )
+
+            # 4.3 Tab-scoped overlay visibility: switch to t2 -> overlay hidden (0 bleed, ram-matrix hidden),
+            #     switch back to t1 -> exact same live Neovim tid & dirty state restored!
+            run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
+            time.sleep(0.65)
+            st_other_tab = json.loads(run(["herdr-app", "status"]).stdout)
+            shot("25d5_matrix_nvim_tab_hidden.png")
+            check(
+                len(st_other_tab.get("overlays", [])) == 0 and len(st_other_tab.get("errors", [])) == 0,
+                f"Switching to another Herdr tab hid Neovim overlay cleanly with zero errors (overlays={st_other_tab.get('overlays')}, errors={st_other_tab.get('errors')})",
+            )
+            run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
+            time.sleep(0.75)
+            st_back_tab = json.loads(run(["herdr-app", "status"]).stdout)
+            matrix_ipc({"action": "nvim_editor", "op": "status", "dumpTo": nv_dump})
+            time.sleep(0.25)
+            nv_restored = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            check(
+                nv_restored.get("hiddenByTab") is False
+                and nv_restored.get("tid") == nv1.get("tid")
+                and nv_restored.get("dirty") is True
+                and bool(nv_restored.get("overlayId"))
+                and len(st_back_tab.get("overlays", [])) >= 1,
+                f"Returning to Matrix tab restored exact same live Neovim tid & dirty state (overlays={st_back_tab.get('overlays')}, state={nv_restored})",
+            )
+
+            # 4.4 Clicking Close (`x`) while dirty opens inline Unsaved Changes confirmation bar (does NOT silently save or drop!)
             matrix_ipc({"action": "nvim_editor", "op": "close", "dumpTo": nv_dump})
+            time.sleep(0.45)
+            nv_cfm = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            shot("25d4_matrix_nvim_unsaved_confirm.png")
+            check(
+                nv_cfm.get("open") is True and nv_cfm.get("confirmClose") is True and nv_cfm.get("dirty") is True,
+                f"Closing dirty Neovim prompted Save/Discard/Cancel confirmation (state={nv_cfm})",
+            )
+
+            # 4.5 Clicking Discard & Close drops unsaved buffer without writing to disk!
+            matrix_ipc({"action": "nvim_editor", "op": "close_discard", "dumpTo": nv_dump})
             time.sleep(0.55)
             nv4 = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            disk_after_discard = open(run_sh_path, "r", encoding="utf-8").read() if os.path.isfile(run_sh_path) else ""
             check(
-                nv4.get("open") is False,
-                f"Embedded Neovim closed cleanly without leaving overlay open (state={nv4})",
+                nv4.get("open") is False and marker not in disk_after_discard,
+                f"Discard & Close exited cleanly without writing unsaved changes to disk (state={nv4}, marker_on_disk={marker in disk_after_discard})",
             )
             try:
                 os.remove(nv_dump)
