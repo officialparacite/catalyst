@@ -1702,13 +1702,13 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.25)
             shot("25b5_matrix_multiselect_inspector.png")
 
-            # Shot 25c: Node Config (.kdl) editor on `grep` + KDL Layout Widgets reference!
+            # Shot 25c: Gate active on `grep` (node 4) -> pauses downstream `OUT` & unrouted nodes while keeping `IN` active!
             matrix_ipc({"action": "select", "node_ids": [4], "wire_ids": []})
-            time.sleep(0.2)
-            matrix_ipc({"action": "ui", "tab": "config", "editKdl": "keep-lines", "inspectorWidth": 440})
+            time.sleep(0.15)
+            matrix_ipc({"action": "ui", "gateNodeId": 4, "fit": True})
             time.sleep(0.35)
-            shot("25c_matrix_kdl_config_editor.png")
-            matrix_ipc({"action": "ui", "editKdl": False})
+            shot("25c_matrix_gate_keeps_in_active.png")
+            matrix_ipc({"action": "ui", "gateNodeId": None})
             time.sleep(0.2)
 
             # Shot 25d: `+ New Node` opens the Floating Resizable Workbench (`run.sh` | `node.kdl` Split + commented KDL cheatsheet!)
@@ -1724,7 +1724,7 @@ def run_visual(shots_dir, use_os_keys=False):
                 os.remove(fe_dump)
             except OSError:
                 pass
-            matrix_ipc({"action": "ui", "cat": "all", "tab": "inspector", "floatingEditor": {"nodeId": 4, "tab": "bash", "split": True, "w": 760, "h": 420, "x": 140, "y": 40, "dumpTo": fe_dump}})
+            matrix_ipc({"action": "ui", "cat": "all", "zoom": 0.92, "floatingEditor": {"nodeId": 4, "tab": "bash", "split": True, "w": 760, "h": 420, "x": 140, "y": 40, "dumpTo": fe_dump}})
             time.sleep(0.4)
             fe1 = json.loads(open(fe_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_dump) else {}
             shot("25d2_matrix_floating_workbench_grep_split.png")
@@ -1830,7 +1830,7 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.35)
             matrix_ipc({"action": "cmd", "payload": {"op": "reset_factory_node", "node_type": "keep-lines"}})
             time.sleep(0.25)
-            matrix_ipc({"action": "ui", "floatingEditor": {"close": True}, "editKdl": False, "cat": "all", "tab": "inspector", "inspectorWidth": 376})
+            matrix_ipc({"action": "ui", "floatingEditor": {"close": True}, "cat": "all", "inspectorWidth": 376})
             time.sleep(0.2)
 
             # Shot 25e: Inline typing inside `cat` card showing live Path Suggestions dropdown + Herdr Files drop test!
