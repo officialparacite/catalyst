@@ -1665,6 +1665,39 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "tapOpts": {"nodeId": 5, "wrap": False, "lineNums": False}, "fit": True})
             time.sleep(0.2)
 
+            # Shot 25a3: Unified WYSIWYG Mods Browser drag ghost + flush docking preview + zero 44px chrome drift check!
+            pg_dump = "/tmp/mx_pghost_verify.json"
+            try:
+                os.remove(pg_dump)
+            except OSError:
+                pass
+            # Scratch grep (node 6) sits at gx=22, gy=18, gw=16 -> dragging `cat` to gx=39, gy=18 (within 2 units of right edge 38) flushes right!
+            matrix_ipc({"action": "ui", "previewPaletteGhost": {"nodeType": "grep", "gx": 39, "gy": 18, "dumpTo": pg_dump}})
+            time.sleep(0.35)
+            pg_info = json.loads(open(pg_dump, "r", encoding="utf-8").read()) if os.path.isfile(pg_dump) else {}
+            check(
+                pg_info.get("stageOff", {}).get("top") == 229
+                and pg_info.get("docked") is True
+                and pg_info.get("dockSide") == "right"
+                and pg_info.get("snapGx") == 38,
+                f"Zero 44px drift (top=229) & edge-to-edge flush right dock (state={pg_info})",
+            )
+            shot("25a3_matrix_unified_ghost_flush_dock.png")
+            # Vertical bottom-edge flush snap check: dragging `grep` to gx=22, gy=29 (1 unit below node 6 bottom 28) snaps flush to gy=28!
+            matrix_ipc({"action": "ui", "previewPaletteGhost": {"nodeType": "grep", "gx": 22, "gy": 29, "dumpTo": pg_dump}})
+            time.sleep(0.25)
+            pg_v = json.loads(open(pg_dump, "r", encoding="utf-8").read()) if os.path.isfile(pg_dump) else {}
+            check(
+                pg_v.get("docked") is False and pg_v.get("vSnapped") is True and pg_v.get("snapGy") == 28,
+                f"4-side vertical flush snap aligned top edge to bottom of neighbor (state={pg_v})",
+            )
+            try:
+                os.remove(pg_dump)
+            except OSError:
+                pass
+            matrix_ipc({"action": "ui", "previewPaletteGhost": {"clear": True}})
+            time.sleep(0.15)
+
             # Shot 25b: Wire-Hover centered symmetric port rings + Focus Spotlight + Live Peek!
             matrix_ipc({"action": "ui", "hover": {"kind": "wire", "wireId": 2}, "zoom": 0.92, "centerNodeId": 4})
             time.sleep(0.35)
