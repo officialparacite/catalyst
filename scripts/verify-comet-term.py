@@ -1669,11 +1669,23 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "editKdl": False})
             time.sleep(0.2)
 
-            # Shot 25d: `+ New Node (.kdl)` UI Maker inside Left Inspector + Yours category!
-            matrix_ipc({"action": "ui", "cat": "yours", "newKdl": True, "inspectorWidth": 440})
+            # Shot 25d: `+ New Node` opens the Floating Resizable Workbench (`run.sh` | `node.kdl` Split + commented KDL cheatsheet!)
+            matrix_ipc({"action": "ui", "cat": "yours", "newKdl": True, "inspectorWidth": 376})
             time.sleep(0.35)
             shot("25d_matrix_new_kdl_ui_maker.png")
-            matrix_ipc({"action": "ui", "editKdl": False, "cat": "all", "tab": "inspector", "inspectorWidth": 376})
+            matrix_ipc({"action": "ui", "floatingEditor": {"close": True}})
+            time.sleep(0.2)
+
+            # Shot 25d2: Floating Workbench on `grep` (node 4) in Split mode (`run.sh` + `$VAR` chips | pure `node.kdl` + Live 3-line Micro-Output + tether!)
+            matrix_ipc({"action": "ui", "cat": "all", "tab": "inspector", "floatingEditor": {"nodeId": 4, "tab": "bash", "split": True, "w": 760, "h": 420, "x": 140, "y": 40}})
+            time.sleep(0.4)
+            shot("25d2_matrix_floating_workbench_grep_split.png")
+
+            # Shot 25d3: Floating Workbench `? Help` tab rendering `README.md`!
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "tab": "help", "split": False, "w": 520, "h": 360}})
+            time.sleep(0.35)
+            shot("25d3_matrix_floating_help_readme.png")
+            matrix_ipc({"action": "ui", "floatingEditor": {"close": True}, "editKdl": False, "cat": "all", "tab": "inspector", "inspectorWidth": 376})
             time.sleep(0.2)
 
             # Shot 25e: Inline typing inside `cat` card showing live Path Suggestions dropdown + Herdr Files drop test!
