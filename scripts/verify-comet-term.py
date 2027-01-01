@@ -1607,14 +1607,18 @@ def run_visual(shots_dir, use_os_keys=False):
                 '{"id":16,"lvl":"INFO","msg":"ready"}\n'
             )
         try:
-            mx_tab, _ = get_active_herdr_term()
+            mx_tab, mx_tid = get_active_herdr_term()
+            # First run `cat <mx_log>` so a real executed block exists in Modern Term for Blocks shelf + Container test,
+            # then put `cat <mx_log>` in the prompt and open Matrix from the Prompt icon (`open-matrix-prompt`)!
             send_text(f"cat {mx_log}")
             time.sleep(0.15)
             send_key("enter")
             time.sleep(0.85)
-            ipc_cmd({"op": "open-matrix-block"})
+            send_text(f"cat {mx_log}")
+            time.sleep(0.15)
+            ipc_cmd({"op": "open-matrix-prompt"})
             time.sleep(1.1)
-            # Shot 24: Block opens with BOTH `IN` (left, showing inherited cwd) + `cat` + `OUT` (right) + clean-slate palette!
+            # Shot 24: Prompt Matrix opens with `IN` (left) + `cat` + `OUT` (right) + vertical Category sidebar!
             shot("24_matrix_start_out_kdl_palette.png")
 
             # Block nodes: 1=cat, 2=IN, 3=OUT. Splice grep ("ERROR") between cat (1) -> OUT (3) -> node 4=grep!
@@ -1862,11 +1866,11 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.4)
             shot("25g_matrix_out_disconnected.png")
 
-            # Shot 25h: Close Matrix (preserving saved session) & re-open the SAME terminal block ->
+            # Shot 25h: Close Matrix (preserving saved session) & re-open the SAME prompt session ->
             #           MUST resume with OUT still disconnected (never auto-rewired)!
             matrix_ipc({"action": "close_keep"})
             time.sleep(0.6)
-            ipc_cmd({"op": "open-matrix-block"})
+            ipc_cmd({"op": "open-matrix-prompt"})
             time.sleep(0.95)
             shot("25h_matrix_resumed_out_disconnected.png")
 
@@ -1907,7 +1911,32 @@ def run_visual(shots_dir, use_os_keys=False):
             send_text("i")
             time.sleep(0.1)
             send_key("ctrl-c")
-            time.sleep(0.15)
+            time.sleep(0.2)
+
+            # Shot 28c & 28d: Container Matrix -> locked Container #N node + H/L Pipe Stage push & reload!
+            ipc_cmd({"op": "open-matrix-block"})
+            time.sleep(1.0)
+            # Container node=1, OUT=2, wire=1. Splice grep ("ERROR") onto wire 1 -> node 3!
+            matrix_ipc({"action": "cmd", "payload": {"op": "insert_node_on_wire", "node_type": "keep-lines", "wire_id": 1, "gx": 22, "gy": 4}})
+            time.sleep(0.3)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "text", "value": "ERROR"}, "fit": True})
+            time.sleep(0.4)
+            shot("28c_matrix_container_node.png")
+            # Apply -> pushes H/L stage 1/1 directly onto the origin container in Modern Term!
+            matrix_ipc({"action": "done", "run": False})
+            time.sleep(0.9)
+            shot("28d_container_hl_stage_applied.png")
+            if mx_tid:
+                b_out = run(["comet-core", "blocks", "--terminal", mx_tid]).stdout
+                b_frame = json.loads(b_out) if b_out.strip() else {}
+                last_blk = (b_frame.get("blocks") or [{}])[-1]
+                check(
+                    last_blk.get("pipe_stage") == 1 and last_blk.get("pipe_total") == 1 and last_blk.get("total_lines") == 13,
+                    f"Container Matrix pushed H/L pipe stage 1/1 onto container (stage={last_blk.get('pipe_stage')}/{last_blk.get('pipe_total')}, lines={last_blk.get('total_lines')})",
+                )
+            # Exit block mode back to prompt before prompt-selection test!
+            send_key("escape")
+            time.sleep(0.2)
 
             # Verify comet-term prompt selection highlight + copy + backspace deletion!
             send_text("echo hello_world_select")
