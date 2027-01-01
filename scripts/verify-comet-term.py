@@ -1584,13 +1584,14 @@ def run_visual(shots_dir, use_os_keys=False):
             check("prefix" not in st_after_nav.get("overlays", []), f"^b w closed cleanly on stay (overlays={st_after_nav.get('overlays')})")
             shot("23b_nav_after_stay_focused.png")
 
-        # 13. Matrix modular visual canvas (Phase A + Phase B: Left Inspector, clean-slate KDL primitives, Resizable Tap, Top-Layer Wires + Focus Spotlight + Wire-Hover Peek, KDL UI Maker!)
+        # 13. Matrix modular visual canvas (Start/Out bookends, full-width ANSI-clean output + Wrap/Copy,
+        #     pinned scrollable Wire Monitor, centered port ring, cat path suggestions + Herdr Files drop, Run hint bar!)
         mx_log = "/tmp/mx_vis_verify.jsonl"
         with open(mx_log, "w") as _mf:
             _mf.write(
-                '{"id":1,"lvl":"ERROR","msg":"db_timeout_utf8_🔥🚀_ok"}\n'
+                '{"id":1,"lvl":"ERROR","msg":"drwxr-xr-x - paracite 31 Dec 05:22 Desktop_Full_Name_Visible_🔥🚀"}\n'
                 '{"id":2,"lvl":"INFO","msg":"health_ok"}\n'
-                '{"id":3,"lvl":"ERROR","msg":"db_timeout_retry"}\n'
+                '{"id":3,"lvl":"ERROR","msg":"db_timeout_retry_with_long_untruncated_line_check_end"}\n'
                 '{"id":4,"lvl":"ERROR","msg":"net_drop"}\n'
                 '{"id":5,"lvl":"ERROR","msg":"auth_fail"}\n'
                 '{"id":6,"lvl":"ERROR","msg":"cache_miss"}\n'
@@ -1613,51 +1614,54 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.85)
             ipc_cmd({"op": "open-matrix-block"})
             time.sleep(1.1)
-            # Shot 24: Left-side Inspector + clean-slate KDL starter palette (cat, Tap, grep + New .kdl!)
-            shot("24_matrix_left_inspector_kdl_palette.png")
+            # Shot 24: Block opens wired cleanly into `Out` (node 1 = cat, node 2 = Out) + clean-slate palette (Start, cat, Tap, Out, grep)!
+            shot("24_matrix_start_out_kdl_palette.png")
 
-            # Patch cat -> grep ("ERROR") -> Tap (spliced & resized to 36x22) + fan-out grep ("db_timeout")!
+            # Splice grep ("ERROR") between cat (1) -> Out (2) -> node 3 = grep!
             matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "keep-lines", "target_node": 1, "target_port": "out", "target_side": "out"}})
             time.sleep(0.35)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "text", "value": "ERROR"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "text", "value": "ERROR"}})
             time.sleep(0.35)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "probe", "target_node": 2, "target_port": "out", "target_side": "out", "gx": 42, "gy": 2}})
-            time.sleep(0.35)
-            matrix_ipc({"action": "cmd", "payload": {"op": "resize_node", "node_id": 3, "gw": 34, "gh": 20}})
-            time.sleep(0.35)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "keep-lines", "gx": 42, "gy": 24}})
+            # Drop Tap (node 4) tapping grep (3), resize Tap to 34x20, plus unrouted scratch grep (node 5)!
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "probe", "gx": 42, "gy": 16}})
             time.sleep(0.3)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "text", "value": "db_timeout"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 3, "from_port": "out", "to_node": 4, "to_port": "in"}})
             time.sleep(0.3)
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 2, "from_port": "out", "to_node": 4, "to_port": "in"}, "fit": True})
-            time.sleep(0.4)
+            matrix_ipc({"action": "cmd", "payload": {"op": "resize_node", "node_id": 4, "gw": 34, "gh": 20}})
+            time.sleep(0.3)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "keep-lines", "gx": 2, "gy": 18}, "fit": True})
+            time.sleep(0.35)
             matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
-            matrix_ipc({"action": "ui", "runHere": True})
+            matrix_ipc({"action": "ui", "runHere": True, "inspectorWidth": 520, "hoverRun": True})
             time.sleep(0.45)
-            # Shot 25a: Resized Tap card with scrollbar + Left Inspector Run Output scrollbar + wires above modules!
-            shot("25a_matrix_resized_tap_and_scrollbars.png")
-
-            # Shot 25a2: Zoomed close-up of Tap card showing hover-highlighted scrollbar & bottom-right nwse resize corner grip!
-            matrix_ipc({"action": "cmd", "payload": {"op": "resize_node", "node_id": 3, "gw": 26, "gh": 13}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "select", "node_ids": [3], "wire_ids": []})
-            matrix_ipc({"action": "ui", "zoom": 0.72})
-            time.sleep(0.25)
-            shot("25a2_matrix_tap_scrollbar_grip.png")
-            matrix_ipc({"action": "cmd", "payload": {"op": "undo"}, "fit": True})
-            time.sleep(0.25)
-            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            # Shot 25a: Wide Left Inspector showing FULL untruncated line + Wrap/Copy + Green Run dot + Bottom Hint Bar + Unrouted scratch node + Tap!
+            shot("25a_matrix_fullwidth_out_run_hint_unrouted.png")
+            matrix_ipc({"action": "ui", "hoverRun": False, "inspectorWidth": 380})
             time.sleep(0.2)
 
-            # Shot 25b: Wire-Hover Live Stream Peek (JSONL shape pill, up to 8 live lines) + Focus Spotlight dimming!
-            matrix_ipc({"action": "ui", "hover": {"kind": "wire", "wireId": 1}})
+            # Shot 25a2: Zoomed Tap centered on canvas with Wrap + Line Numbers (`#`) + Copy (`⧉`) + scrollbar & resize grip!
+            matrix_ipc({"action": "ui", "tapOpts": {"nodeId": 4, "wrap": True, "lineNums": True}, "zoom": 0.92, "centerNodeId": 4})
             time.sleep(0.35)
-            shot("25b_matrix_wire_hover_peek_spotlight.png")
+            shot("25a2_matrix_tap_wrap_linenums_scrollbar.png")
+            matrix_ipc({"action": "ui", "tapOpts": {"nodeId": 4, "wrap": False, "lineNums": False}, "fit": True})
+            time.sleep(0.2)
+
+            # Shot 25b: Wire-Hover centered symmetric port rings + Focus Spotlight + Live Peek!
+            matrix_ipc({"action": "ui", "hover": {"kind": "wire", "wireId": 2}, "zoom": 0.92, "centerNodeId": 3})
+            time.sleep(0.35)
+            shot("25b_matrix_wire_hover_centered_port_ring.png")
             matrix_ipc({"action": "ui", "hover": None})
             time.sleep(0.2)
 
+            # Shot 25b2: Click-to-Pin Scrollable Wire Monitor (with scrollbar, Wrap, Copy, Close `×`)!
+            matrix_ipc({"action": "ui", "pinWire": 2})
+            time.sleep(0.35)
+            shot("25b2_matrix_pinned_wire_monitor.png")
+            matrix_ipc({"action": "ui", "pinWire": None})
+            time.sleep(0.2)
+
             # Shot 25c: Node Config (.kdl) editor on `grep` + KDL Layout Widgets reference!
-            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
+            matrix_ipc({"action": "select", "node_ids": [3], "wire_ids": []})
             time.sleep(0.2)
             matrix_ipc({"action": "ui", "tab": "config", "editKdl": "keep-lines", "inspectorWidth": 440})
             time.sleep(0.35)
@@ -1672,11 +1676,15 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "editKdl": False, "cat": "all", "tab": "inspector", "inspectorWidth": 376})
             time.sleep(0.2)
 
-            # Shot 25e: Inline typing inside KDL `grep` card (shows crisp `↵` commit hint!) + Mute / Group Mute
-            matrix_ipc({"action": "ui", "zoom": 0.9, "inlineEdit": {"nodeId": 2, "field": "text"}})
+            # Shot 25e: Inline typing inside `cat` card showing live Path Suggestions dropdown + Herdr Files drop test!
+            matrix_ipc({"action": "ui", "zoom": 0.95, "inlineEdit": {"nodeId": 1, "field": "paths"}})
+            time.sleep(0.45)
+            shot("25e_matrix_cat_path_suggestions.png")
+            matrix_ipc({"action": "ui", "inlineEdit": False})
+            time.sleep(0.2)
+            matrix_ipc({"action": "ui", "dropExternalFile": {"paths": [mx_log], "targetNodeId": 1}})
             time.sleep(0.35)
-            shot("25e_matrix_inline_kdl_edit.png")
-            matrix_ipc({"action": "ui", "inlineEdit": False, "closeModal": True})
+            matrix_ipc({"action": "ui", "closeModal": True})
             time.sleep(0.3)
             shot("25f_matrix_close_modal.png")
             matrix_ipc({"action": "ui", "closeModal": False})
