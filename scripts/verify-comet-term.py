@@ -1635,9 +1635,24 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.3)
             matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "grep", "gx": 22, "gy": 18}, "fit": True})
             time.sleep(0.35)
+            cam_dump = "/tmp/mx_cam_verify.json"
             matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
-            matrix_ipc({"action": "ui", "runHere": True, "inspectorWidth": 520, "hoverRun": True})
+            matrix_ipc({"action": "ui", "inspectorWidth": 380, "dumpCameraTo": cam_dump})
+            time.sleep(0.2)
+            cam_before = json.loads(open(cam_dump, "r", encoding="utf-8").read()) if os.path.isfile(cam_dump) else {}
+            matrix_ipc({"action": "ui", "runHere": True, "inspectorWidth": 520, "hoverRun": True, "dumpCameraTo": cam_dump})
             time.sleep(0.45)
+            cam_after = json.loads(open(cam_dump, "r", encoding="utf-8").read()) if os.path.isfile(cam_dump) else {}
+            check(
+                cam_before.get("inspectorWidth") == 380
+                and cam_after.get("inspectorWidth") == 520
+                and (cam_after.get("panX", 0) - cam_before.get("panX", 0)) == -140,
+                f"Inspector resize compensated camera.panX by -140 so grid stays pinned (before={cam_before}, after={cam_after})",
+            )
+            try:
+                os.remove(cam_dump)
+            except OSError:
+                pass
             # Shot 25a: Wide Left Inspector showing FULL untruncated line + Wrap/Copy + Green Run dot + Bottom Hint Bar + IN/OUT + Unrouted scratch node + Tap!
             shot("25a_matrix_fullwidth_out_run_hint_unrouted.png")
             matrix_ipc({"action": "ui", "hoverRun": False, "inspectorWidth": 380})
@@ -1808,11 +1823,16 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.2)
 
             # Shot 25g: Disconnect wire into OUT (node 3) -> Inspector immediately clears stale RUN OUTPUT,
-            #           dims unrouted nodes, shows "Nothing wired to OUT", and clears Run button dot!
+            #           dims unrouted nodes, shows clean `!` visual hint on card (no verbose banner!), and full warning in Inspector!
             matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
             matrix_ipc({"action": "disconnect_to_node", "node_id": 3, "fit": True})
             time.sleep(0.4)
             shot("25g_matrix_out_disconnected.png")
+            matrix_ipc({"action": "select", "node_ids": [3], "wire_ids": []})
+            time.sleep(0.3)
+            shot("25g2_matrix_out_selected_warning_inspector.png")
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            time.sleep(0.15)
 
             # Shot 25h: Close Matrix (preserving saved session) & re-open the SAME prompt session ->
             #           MUST resume with OUT still disconnected (never auto-rewired)!
