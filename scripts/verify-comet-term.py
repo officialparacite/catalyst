@@ -1711,6 +1711,14 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "gateNodeId": None})
             time.sleep(0.2)
 
+            # Shot 25c2: Custom Category sidebar + minimal `+ New Node` on right + real GPUI Input Quick-Add + 3-zone top bar!
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            matrix_ipc({"action": "ui", "createCategory": "Docker Ops", "cat": "yours", "quickAdd": True})
+            time.sleep(0.35)
+            shot("25c2_matrix_quick_add_and_categories.png")
+            matrix_ipc({"action": "ui", "quickAdd": False, "deleteCategory": {"id": "docker-ops", "deleteNodes": False}})
+            time.sleep(0.2)
+
             # Shot 25d: `+ New Node` opens the Floating Resizable Workbench (`run.sh` | `node.kdl` Split + commented KDL cheatsheet!)
             matrix_ipc({"action": "ui", "cat": "yours", "newKdl": True, "inspectorWidth": 376})
             time.sleep(0.35)
