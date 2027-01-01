@@ -1622,18 +1622,18 @@ def run_visual(shots_dir, use_os_keys=False):
             shot("24_matrix_start_out_kdl_palette.png")
 
             # Block nodes: 1=cat, 2=IN, 3=OUT. Splice grep ("ERROR") between cat (1) -> OUT (3) -> node 4=grep!
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "keep-lines", "target_node": 1, "target_port": "out", "target_side": "out"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "grep", "target_node": 1, "target_port": "out", "target_side": "out"}})
             time.sleep(0.35)
             matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "text", "value": "ERROR"}})
             time.sleep(0.35)
             # Drop Tap (node 5) tapping grep (4), resize Tap to 34x20, plus unrouted scratch grep (node 6)!
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "probe", "gx": 62, "gy": 16}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "tap", "gx": 62, "gy": 16}})
             time.sleep(0.3)
             matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 4, "from_port": "out", "to_node": 5, "to_port": "in"}})
             time.sleep(0.3)
             matrix_ipc({"action": "cmd", "payload": {"op": "resize_node", "node_id": 5, "gw": 34, "gh": 20}})
             time.sleep(0.3)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "keep-lines", "gx": 22, "gy": 18}, "fit": True})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "grep", "gx": 22, "gy": 18}, "fit": True})
             time.sleep(0.35)
             matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
             matrix_ipc({"action": "ui", "runHere": True, "inspectorWidth": 520, "hoverRun": True})
@@ -1733,7 +1733,7 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(1.2)
             nv1 = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
             shot("25d_matrix_embedded_nvim_float.png")
-            bdir_grep = os.path.expanduser("~/.config/matrix/nodes/keep-lines")
+            bdir_grep = os.path.expanduser("~/.config/matrix/nodes/grep")
             check(
                 nv1.get("open") is True and bool(nv1.get("tid")) and bool(nv1.get("overlayId")) and nv1.get("fullscreen") is False,
                 f"Embedded Neovim floating window opened over Matrix (state={nv1})",
@@ -1788,7 +1788,7 @@ def run_visual(shots_dir, use_os_keys=False):
                 os.remove(nv_dump)
             except OSError:
                 pass
-            matrix_ipc({"action": "cmd", "payload": {"op": "reset_factory_node", "node_type": "keep-lines"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "reset_factory_node", "node_type": "grep"}})
             time.sleep(0.25)
             matrix_ipc({"action": "ui", "cat": "all", "inspectorWidth": 376})
             time.sleep(0.2)
@@ -1853,7 +1853,7 @@ def run_visual(shots_dir, use_os_keys=False):
                 if "grep" in mx_clip and "ERROR" in mx_clip:
                     break
             check(
-                "grep" in mx_clip and "ERROR" in mx_clip and "probe" not in mx_clip,
+                "grep" in mx_clip and "ERROR" in mx_clip and "tap" not in mx_clip,
                 f"Matrix Done returned zero-overhead KDL pipeline to prompt (got={mx_clip!r})",
             )
             send_text("i")
@@ -1865,7 +1865,7 @@ def run_visual(shots_dir, use_os_keys=False):
             ipc_cmd({"op": "open-matrix-block"})
             time.sleep(1.0)
             # Container node=1, OUT=2, wire=1. Splice grep ("ERROR") onto wire 1 -> node 3!
-            matrix_ipc({"action": "cmd", "payload": {"op": "insert_node_on_wire", "node_type": "keep-lines", "wire_id": 1, "gx": 22, "gy": 4}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "insert_node_on_wire", "node_type": "grep", "wire_id": 1, "gx": 22, "gy": 4}})
             time.sleep(0.3)
             matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "text", "value": "ERROR"}, "fit": True})
             time.sleep(0.4)
