@@ -1760,6 +1760,44 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "fit": True, "floatingEditor": {"nodeId": 4, "x": 140, "y": 40}})
             time.sleep(0.25)
 
+            # Shot 25d2c: UI-Driven Editor Toolbar (Find & Replace bar + Comment/Indent/Move/Dup + KDL Widget Chips + Ln/Col status)!
+            fe_ed_dump = "/tmp/mx_fe_ui_edit_verify.json"
+            try:
+                os.remove(fe_ed_dump)
+            except OSError:
+                pass
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "tab": "kdl", "split": False, "w": 640, "h": 440, "find": "ignore_case", "replaceText": "case_flag"}})
+            time.sleep(0.35)
+            shot("25d2c_matrix_editor_find_replace_and_kdl_chips.png")
+            # Test real Replace + KDL widget chip insertion + per-editor Undo/Redo!
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "replaceAction": "one", "insertKdlChip": "number", "dumpTo": fe_ed_dump}})
+            time.sleep(0.3)
+            fe_ed = json.loads(open(fe_ed_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_ed_dump) else {}
+            check(
+                "case_flag" in fe_ed.get("kdl", "") and 'number "limit"' in fe_ed.get("kdl", ""),
+                f"Floating editor UI Find/Replace & +number KDL chip mutated buffer cleanly (len={len(fe_ed.get('kdl', ''))})",
+            )
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "editAction": "undo", "dumpTo": fe_ed_dump}})
+            time.sleep(0.2)
+            fe_undo = json.loads(open(fe_ed_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_ed_dump) else {}
+            check(
+                'number "limit"' not in fe_undo.get("kdl", "") and "case_flag" in fe_undo.get("kdl", ""),
+                "Floating editor UI Undo button cleanly reverted +number KDL chip insertion",
+            )
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "editAction": "redo", "dumpTo": fe_ed_dump}})
+            time.sleep(0.2)
+            fe_redo = json.loads(open(fe_ed_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_ed_dump) else {}
+            check(
+                'number "limit"' in fe_redo.get("kdl", ""),
+                "Floating editor UI Redo button cleanly re-applied +number KDL chip insertion",
+            )
+            try:
+                os.remove(fe_ed_dump)
+            except OSError:
+                pass
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "find": False}})
+            time.sleep(0.15)
+
             # Shot 25d3: Floating Workbench native `TextView.markdown` Help tab rendering `README.md`!
             matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "tab": "help", "split": False, "w": 540, "h": 380}})
             time.sleep(0.35)
