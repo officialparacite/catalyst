@@ -260,6 +260,7 @@ comet_mods() {
 matrix_mods() {
   local mx=$here/matrix/mod
   put_dir "$mx/mods/matrix" "$H/mods/matrix"
+  put_dir "$mx/mods/matrix-editor-chrome" "$H/mods/matrix-editor-chrome"
 }
 
 matrix_engine() {
@@ -383,7 +384,7 @@ checks() {
   [ "$DRY" = 0 ] || return 0
   local m bad=0 out
   if have herdr-app && [ -d "$H/mods/ram" ]; then
-    for m in ram ram-menu ram-toast ram-notice ram-pane prefix comet comet-open comet-term matrix; do
+    for m in ram ram-menu ram-toast ram-notice ram-pane prefix comet comet-open comet-term matrix matrix-editor-chrome; do
       [ -d "$H/mods/$m" ] || continue
       out=$(cd "$H" && herdr-app check "mods/$m" 2>&1 | grep -v -i -E 'checker submission|stranded script' | tail -n 1)
       case $out in *"check passed"*) ;; *) bad=$((bad + 1)); note "herdr-app check mods/$m: $out" ;; esac

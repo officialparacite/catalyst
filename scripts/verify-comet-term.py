@@ -1723,126 +1723,64 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "quickAdd": False, "deleteCategory": {"id": "docker-ops", "deleteNodes": False}})
             time.sleep(0.2)
 
-            # Shot 25d: `+ New Node` opens the Floating Resizable Workbench (`run.sh` | `node.kdl` Split + commented KDL cheatsheet!)
-            matrix_ipc({"action": "ui", "cat": "yours", "newKdl": True, "inspectorWidth": 376})
-            time.sleep(0.35)
-            shot("25d_matrix_new_kdl_ui_maker.png")
-            matrix_ipc({"action": "ui", "floatingEditor": {"close": True}})
-            time.sleep(0.2)
-
-            # Shot 25d2: World-Space Floating Workbench on `grep` (node 4) in Split mode (`run.sh` + `$VAR` chips | pure `node.kdl` + Focus + Live Micro-Output + tether!)
-            fe_dump = "/tmp/mx_fe_world_verify.json"
+            # Shot 25d..25d3: Embedded Chromeless Neovim Floating Window + Tab Switch + Zero-Restart Fullscreen Toggle!
+            nv_dump = "/tmp/mx_nvim_verify.json"
             try:
-                os.remove(fe_dump)
+                os.remove(nv_dump)
             except OSError:
                 pass
-            matrix_ipc({"action": "ui", "cat": "all", "zoom": 0.92, "floatingEditor": {"nodeId": 4, "tab": "bash", "split": True, "w": 760, "h": 420, "x": 140, "y": 40, "dumpTo": fe_dump}})
-            time.sleep(0.4)
-            fe1 = json.loads(open(fe_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_dump) else {}
-            shot("25d2_matrix_floating_workbench_grep_split.png")
-
-            # Verify TRUE world-space movement (ZERO clamping!): pan canvas by (-220, -80) and verify screenX/screenY glide identically!
-            matrix_ipc({"action": "ui", "pan": {"dx": -220, "dy": -80}, "floatingEditor": {"nodeId": 4, "dumpTo": fe_dump}})
-            time.sleep(0.3)
-            fe2 = json.loads(open(fe_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_dump) else {}
-            check(
-                fe1 and fe2 and abs((fe2.get("screenX", 0) - fe1.get("screenX", 0)) - (-220)) <= 2 and abs((fe2.get("screenY", 0) - fe1.get("screenY", 0)) - (-80)) <= 2,
-                f"Floating editor moves in true world-space with canvas pan (before={(fe1.get('screenX'), fe1.get('screenY'))}, after={(fe2.get('screenX'), fe2.get('screenY'))})",
-            )
-            # Move floating editor far offscreen to verify zero viewport clamping + offscreen Focus return pill, then Focus back!
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "wx": 3200, "wy": 1400, "dumpTo": fe_dump}})
-            time.sleep(0.3)
-            fe_off = json.loads(open(fe_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_dump) else {}
-            check(
-                fe_off.get("wx") == 3200 and fe_off.get("screenX", 0) > 1500,
-                f"Floating editor is completely unclamped in world-space (state={fe_off})",
-            )
-            shot("25d2b_matrix_world_editor_offscreen_pill.png")
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "focus": True, "dumpTo": fe_dump}})
-            time.sleep(0.3)
-            fe_foc = json.loads(open(fe_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_dump) else {}
-            check(
-                0 <= fe_foc.get("screenX", -999) <= 600 and 0 <= fe_foc.get("screenY", -999) <= 500,
-                f"Floating editor Focus button smoothly centers camera on offscreen editor (screen={(fe_foc.get('screenX'), fe_foc.get('screenY'))})",
-            )
-            try:
-                os.remove(fe_dump)
-            except OSError:
-                pass
-            matrix_ipc({"action": "ui", "fit": True, "floatingEditor": {"nodeId": 4, "x": 140, "y": 40}})
-            time.sleep(0.25)
-
-            # Shot 25d2c: UI-Driven Editor Toolbar (Find & Replace bar + Comment/Indent/Move/Dup + KDL Widget Chips + Ln/Col status)!
-            fe_ed_dump = "/tmp/mx_fe_ui_edit_verify.json"
-            try:
-                os.remove(fe_ed_dump)
-            except OSError:
-                pass
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "tab": "kdl", "split": False, "w": 640, "h": 440, "find": "ignore_case", "replaceText": "case_flag"}})
-            time.sleep(0.35)
-            shot("25d2c_matrix_editor_find_replace_and_kdl_chips.png")
-            # Test real Replace + KDL widget chip insertion + per-editor Undo/Redo!
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "replaceAction": "one", "insertKdlChip": "number", "dumpTo": fe_ed_dump}})
-            time.sleep(0.3)
-            fe_ed = json.loads(open(fe_ed_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_ed_dump) else {}
-            check(
-                "case_flag" in fe_ed.get("kdl", "") and 'number "limit"' in fe_ed.get("kdl", ""),
-                f"Floating editor UI Find/Replace & +number KDL chip mutated buffer cleanly (len={len(fe_ed.get('kdl', ''))})",
-            )
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "editAction": "undo", "dumpTo": fe_ed_dump}})
-            time.sleep(0.2)
-            fe_undo = json.loads(open(fe_ed_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_ed_dump) else {}
-            check(
-                'number "limit"' not in fe_undo.get("kdl", "") and "case_flag" in fe_undo.get("kdl", ""),
-                "Floating editor UI Undo button cleanly reverted +number KDL chip insertion",
-            )
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "editAction": "redo", "dumpTo": fe_ed_dump}})
-            time.sleep(0.2)
-            fe_redo = json.loads(open(fe_ed_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_ed_dump) else {}
-            check(
-                'number "limit"' in fe_redo.get("kdl", ""),
-                "Floating editor UI Redo button cleanly re-applied +number KDL chip insertion",
-            )
-            try:
-                os.remove(fe_ed_dump)
-            except OSError:
-                pass
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "find": False}})
-            time.sleep(0.15)
-
-            # Shot 25d3: Floating Workbench native `TextView.markdown` Help tab rendering `README.md`!
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "tab": "help", "split": False, "w": 540, "h": 380}})
-            time.sleep(0.35)
-            shot("25d3_matrix_floating_help_readme.png")
-
-            # Real `$EDITOR` launch test: materialize bundle (.matrix_env.sh + run.sh + node.kdl + README.md)
-            # and verify an actual Neovim split tab opens in Herdr, then close & factory-reset cleanly!
-            tabs_pre_ed = {t["id"] for s in json.loads(run(["herdr-app", "ls"]).stdout).get("spaces", []) for t in s.get("tabs", [])}
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "openExternal": True}})
-            time.sleep(1.3)
-            shot("25d4_matrix_external_editor_nvim.png")
-            tabs_post_ed = [t for s in json.loads(run(["herdr-app", "ls"]).stdout).get("spaces", []) for t in s.get("tabs", []) if t["id"] not in tabs_pre_ed]
+            matrix_ipc({"action": "nvim_editor", "op": "open", "nodeId": 4, "tab": "bash", "dumpTo": nv_dump})
+            time.sleep(1.2)
+            nv1 = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            shot("25d_matrix_embedded_nvim_float.png")
             bdir_grep = os.path.expanduser("~/.config/matrix/nodes/keep-lines")
             check(
-                len(tabs_post_ed) >= 1 and "edit" in tabs_post_ed[0].get("name", "").lower(),
-                f"Matrix $EDITOR button opened real Neovim tab (tabs={[(t['id'], t.get('name')) for t in tabs_post_ed]})",
+                nv1.get("open") is True and bool(nv1.get("tid")) and bool(nv1.get("overlayId")) and nv1.get("fullscreen") is False,
+                f"Embedded Neovim floating window opened over Matrix (state={nv1})",
             )
             check(
-                all(os.path.isfile(os.path.join(bdir_grep, fn)) for fn in ["node.kdl", "run.sh", ".matrix_env.sh", "README.md"]),
-                f"Matrix $EDITOR materialized full node bundle with .matrix_env.sh in {bdir_grep}",
+                all(os.path.isfile(os.path.join(bdir_grep, fn)) for fn in ["node.kdl", "run.sh", ".matrix_env.sh", "README.md"])
+                and os.path.isfile(os.path.expanduser("~/.config/matrix/nvim_embed.lua")),
+                f"Embedded Neovim materialized node bundle + nvim_embed.lua in {bdir_grep}",
             )
-            for et in tabs_post_ed:
-                run(["herdr-app", "do", "tab.close", "--id", et["id"]])
-            time.sleep(0.45)
-            if mx_tab:
-                run(["herdr-app", "do", "tab.select", "--id", mx_tab], check=True)
-                time.sleep(0.45)
-            run(["herdr-app", "do", "layout.hide", "--id", "ram-terminals"])
-            run(["herdr-app", "do", "layout.show", "--id", "ram-matrix"])
+
+            # Switch tab live from run.sh -> node.kdl in the SAME Neovim instance!
+            matrix_ipc({"action": "nvim_editor", "op": "tab", "tab": "kdl", "dumpTo": nv_dump})
+            time.sleep(0.55)
+            nv2 = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            shot("25d2_matrix_embedded_nvim_kdl.png")
+            check(
+                nv2.get("tab") == "kdl" and nv2.get("tid") == nv1.get("tid"),
+                f"Embedded Neovim switched to node.kdl inside same tid (before={nv1.get('tid')}, after={nv2})",
+            )
+
+            # Toggle Fullscreen -> MUST re-attach the EXACT SAME live Neovim tid (zero restart)!
+            matrix_ipc({"action": "nvim_editor", "op": "toggle_fullscreen", "dumpTo": nv_dump})
+            time.sleep(0.55)
+            nv3 = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            shot("25d3_matrix_embedded_nvim_fullscreen.png")
+            check(
+                nv3.get("fullscreen") is True and nv3.get("tid") == nv1.get("tid") and nv3.get("open") is True,
+                f"Embedded Neovim fullscreen kept exact same live tid with zero restart (state={nv3})",
+            )
+
+            # Restore back to floating and close cleanly!
+            matrix_ipc({"action": "nvim_editor", "op": "toggle_fullscreen", "dumpTo": nv_dump})
             time.sleep(0.35)
+            matrix_ipc({"action": "nvim_editor", "op": "close", "dumpTo": nv_dump})
+            time.sleep(0.55)
+            nv4 = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            check(
+                nv4.get("open") is False,
+                f"Embedded Neovim closed cleanly without leaving overlay open (state={nv4})",
+            )
+            try:
+                os.remove(nv_dump)
+            except OSError:
+                pass
             matrix_ipc({"action": "cmd", "payload": {"op": "reset_factory_node", "node_type": "keep-lines"}})
             time.sleep(0.25)
-            matrix_ipc({"action": "ui", "floatingEditor": {"close": True}, "cat": "all", "inspectorWidth": 376})
+            matrix_ipc({"action": "ui", "cat": "all", "inspectorWidth": 376})
             time.sleep(0.2)
 
             # Shot 25e: Inline typing inside `cat` card showing live Path Suggestions dropdown + Herdr Files drop test!
