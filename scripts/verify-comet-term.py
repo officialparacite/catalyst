@@ -1584,27 +1584,26 @@ def run_visual(shots_dir, use_os_keys=False):
             check("prefix" not in st_after_nav.get("overlays", []), f"^b w closed cleanly on stay (overlays={st_after_nav.get('overlays')})")
             shot("23b_nav_after_stay_focused.png")
 
-        # 13. Matrix modular visual canvas: Block Enter -> pinned spool -> Bitwig port-drop + fan-out -> .toml config -> tab scoping -> Done returns bash to prompt
-        mx_log = "/tmp/mx_vis_verify.log"
+        # 13. Matrix modular visual canvas (Phase A + Phase B: Left Inspector, clean-slate KDL primitives, Resizable Tap, Top-Layer Wires + Focus Spotlight + Wire-Hover Peek, KDL UI Maker!)
+        mx_log = "/tmp/mx_vis_verify.jsonl"
         with open(mx_log, "w") as _mf:
             _mf.write(
-                "10:00 ERROR db_timeout_exact_utf8_edge_🔥🚀📁_emoji_ok\n"
-                "10:01 INFO ok\n"
-                "10:02 error db_timeout\n"
-                "10:03 Error net_drop\n"
-                "10:04 ERROR auth_fail\n"
-                "10:05 ERROR cache_miss\n"
-                "10:06 INFO health_ok\n"
-                "10:07 ERROR disk_slow\n"
-                "10:08 ERROR queue_full\n"
-                "10:09 ERROR tls_reset\n"
-                "10:10 ERROR worker_oom\n"
-                "10:11 INFO ping_ok\n"
-                "10:12 ERROR shard_lag\n"
-                "10:13 ERROR rpc_retry\n"
-                "10:14 ERROR dns_nx\n"
-                "10:15 ERROR pool_empty\n"
-                "10:16 INFO ready\n"
+                '{"id":1,"lvl":"ERROR","msg":"db_timeout_utf8_🔥🚀_ok"}\n'
+                '{"id":2,"lvl":"INFO","msg":"health_ok"}\n'
+                '{"id":3,"lvl":"ERROR","msg":"db_timeout_retry"}\n'
+                '{"id":4,"lvl":"ERROR","msg":"net_drop"}\n'
+                '{"id":5,"lvl":"ERROR","msg":"auth_fail"}\n'
+                '{"id":6,"lvl":"ERROR","msg":"cache_miss"}\n'
+                '{"id":7,"lvl":"INFO","msg":"ping_ok"}\n'
+                '{"id":8,"lvl":"ERROR","msg":"disk_slow"}\n'
+                '{"id":9,"lvl":"ERROR","msg":"queue_full"}\n'
+                '{"id":10,"lvl":"ERROR","msg":"tls_reset"}\n'
+                '{"id":11,"lvl":"ERROR","msg":"worker_oom"}\n'
+                '{"id":12,"lvl":"ERROR","msg":"shard_lag"}\n'
+                '{"id":13,"lvl":"ERROR","msg":"rpc_retry"}\n'
+                '{"id":14,"lvl":"ERROR","msg":"dns_nx"}\n'
+                '{"id":15,"lvl":"ERROR","msg":"pool_empty"}\n'
+                '{"id":16,"lvl":"INFO","msg":"ready"}\n'
             )
         try:
             mx_tab, _ = get_active_herdr_term()
@@ -1614,80 +1613,73 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.85)
             ipc_cmd({"op": "open-matrix-block"})
             time.sleep(1.1)
-            shot("24_matrix_block_opened.png")
+            # Shot 24: Left-side Inspector + clean-slate KDL starter palette (cat, Tap, grep + New .kdl!)
+            shot("24_matrix_left_inspector_kdl_palette.png")
 
-            # Patch Keep lines -> Count lines + fan-out Top errors (Yours)
+            # Patch cat -> grep ("ERROR") -> Tap (spliced & resized to 36x22) + fan-out grep ("db_timeout")!
             matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "keep-lines", "target_node": 1, "target_port": "out", "target_side": "out"}})
             time.sleep(0.35)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "text", "value": "error"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "text", "value": "ERROR"}})
             time.sleep(0.35)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "count-lines", "target_node": 2, "target_port": "out", "target_side": "out"}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "probe", "target_node": 2, "target_port": "out", "target_side": "out", "gx": 42, "gy": 2}})
             time.sleep(0.35)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "top-errors", "gx": 42, "gy": 14}})
+            matrix_ipc({"action": "cmd", "payload": {"op": "resize_node", "node_id": 3, "gw": 34, "gh": 20}})
             time.sleep(0.35)
+            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "keep-lines", "gx": 42, "gy": 24}})
+            time.sleep(0.3)
+            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "text", "value": "db_timeout"}})
+            time.sleep(0.3)
             matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 2, "from_port": "out", "to_node": 4, "to_port": "in"}, "fit": True})
-            time.sleep(0.45)
-            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
-            time.sleep(0.35)
-            shot("25_matrix_patched_fanout.png")
-
-            # Verify zoomed-in adaptive 16px grid + command search ("grep") + resizable inspector (420px)
-            matrix_ipc({"action": "ui", "zoom": 1.35, "query": "grep", "inspectorWidth": 420})
-            time.sleep(0.35)
-            shot("25b_matrix_zoom_grid_and_search.png")
-
-            # Verify wide zoom-out true Bitwig uniform vector scaling (34%, Grid 128px) + wire-only selection
-            matrix_ipc({"action": "ui", "query": "", "zoom": 0.34, "inspectorWidth": 340})
-            time.sleep(0.25)
-            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": [1]})
-            time.sleep(0.3)
-            shot("25c_matrix_zoom_out_vector.png")
-
-            # Verify live Scope (probe) oscilloscope spliced onto wire + Run Here inside Matrix + Bypass + Diff + Quick-Add!
-            matrix_ipc({"action": "cmd", "payload": {"op": "insert_node_on_wire", "node_type": "probe", "wire_id": 1}, "fit": True})
-            time.sleep(0.45)
-            matrix_ipc({"action": "ui", "runHere": True})
-            time.sleep(0.45)
-            shot("25e_matrix_scope_oscilloscope.png")
-            # Group Mute grep + wc via Inspector `set_bypass` -> Run Here again -> verify grayed-out muted cards + Run-to-Run Diff + multi-select Mute button!
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_bypass", "node_ids": [2, 3], "bypassed": True}})
-            time.sleep(0.35)
-            matrix_ipc({"action": "ui", "runHere": True})
-            time.sleep(0.45)
-            matrix_ipc({"action": "ui", "liveOutTab": "diff", "liveOutScroll": 0, "inspScrollTarget": "bottom"})
-            time.sleep(0.35)
-            shot("25g_matrix_bypass_run_diff_scroll.png")
-            # Select both muted nodes to verify Multi-Selection `⏻ Unmute 2 [m]` button in Inspector!
-            matrix_ipc({"action": "select", "node_ids": [2, 3], "wire_ids": []})
-            time.sleep(0.3)
-            shot("25h_matrix_group_mute_inspector.png")
+            time.sleep(0.4)
             matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
-            matrix_ipc({"action": "ui", "liveOutTab": "output", "liveOutScroll": 0, "inspScrollTarget": 0})
-            time.sleep(0.15)
-            matrix_ipc({"action": "cmd", "payload": {"op": "undo"}})
+            matrix_ipc({"action": "ui", "runHere": True})
+            time.sleep(0.45)
+            # Shot 25a: Resized Tap card with scrollbar + Left Inspector Run Output scrollbar + wires above modules!
+            shot("25a_matrix_resized_tap_and_scrollbars.png")
+
+            # Shot 25a2: Zoomed close-up of Tap card showing hover-highlighted scrollbar & bottom-right nwse resize corner grip!
+            matrix_ipc({"action": "cmd", "payload": {"op": "resize_node", "node_id": 3, "gw": 26, "gh": 13}})
             time.sleep(0.25)
-            matrix_ipc({"action": "ui", "quickAdd": True})
+            matrix_ipc({"action": "select", "node_ids": [3], "wire_ids": []})
+            matrix_ipc({"action": "ui", "zoom": 0.72})
             time.sleep(0.25)
-            shot("25f_matrix_quick_add.png")
-            matrix_ipc({"action": "ui", "quickAdd": False})
-            time.sleep(0.2)
+            shot("25a2_matrix_tap_scrollbar_grip.png")
             matrix_ipc({"action": "cmd", "payload": {"op": "undo"}, "fit": True})
-            time.sleep(0.3)
-
-            # Verify centered Delete Confirmation Modal dialog
-            matrix_ipc({"action": "ui", "fit": True, "deleteModal": {"nodeType": "top-errors", "name": "Top errors"}})
-            time.sleep(0.3)
-            shot("25d_matrix_delete_modal.png")
-            matrix_ipc({"action": "ui", "deleteModal": None})
+            time.sleep(0.25)
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
             time.sleep(0.2)
 
-            # Inspect & LIVE-EDIT a factory node (`grep`) `.toml` config!
+            # Shot 25b: Wire-Hover Live Stream Peek (JSONL shape pill, up to 8 live lines) + Focus Spotlight dimming!
+            matrix_ipc({"action": "ui", "hover": {"kind": "wire", "wireId": 1}})
+            time.sleep(0.35)
+            shot("25b_matrix_wire_hover_peek_spotlight.png")
+            matrix_ipc({"action": "ui", "hover": None})
+            time.sleep(0.2)
+
+            # Shot 25c: Node Config (.kdl) editor on `grep` + KDL Layout Widgets reference!
             matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
             time.sleep(0.2)
-            matrix_ipc({"action": "ui", "tab": "config", "editToml": "keep-lines"})
+            matrix_ipc({"action": "ui", "tab": "config", "editKdl": "keep-lines", "inspectorWidth": 440})
             time.sleep(0.35)
-            shot("26_matrix_node_config.png")
-            matrix_ipc({"action": "ui", "editToml": False})
+            shot("25c_matrix_kdl_config_editor.png")
+            matrix_ipc({"action": "ui", "editKdl": False})
+            time.sleep(0.2)
+
+            # Shot 25d: `+ New Node (.kdl)` UI Maker inside Left Inspector + Yours category!
+            matrix_ipc({"action": "ui", "cat": "yours", "newKdl": True, "inspectorWidth": 440})
+            time.sleep(0.35)
+            shot("25d_matrix_new_kdl_ui_maker.png")
+            matrix_ipc({"action": "ui", "editKdl": False, "cat": "all", "tab": "inspector", "inspectorWidth": 376})
+            time.sleep(0.2)
+
+            # Shot 25e: Inline typing inside KDL `grep` card (shows crisp `↵` commit hint!) + Mute / Group Mute
+            matrix_ipc({"action": "ui", "zoom": 0.9, "inlineEdit": {"nodeId": 2, "field": "text"}})
+            time.sleep(0.35)
+            shot("25e_matrix_inline_kdl_edit.png")
+            matrix_ipc({"action": "ui", "inlineEdit": False, "closeModal": True})
+            time.sleep(0.3)
+            shot("25f_matrix_close_modal.png")
+            matrix_ipc({"action": "ui", "closeModal": False})
             time.sleep(0.2)
 
             # Tab-scoping check: switching to another tab MUST hide Matrix cleanly
@@ -1714,359 +1706,18 @@ def run_visual(shots_dir, use_os_keys=False):
             for _ in range(6):
                 time.sleep(0.2)
                 mx_clip = run(["wl-paste", "--no-newline"]).stdout
-                if "mktemp" in mx_clip and "grep" in mx_clip and "wc -l" in mx_clip:
+                if "grep" in mx_clip and "ERROR" in mx_clip:
                     break
             check(
-                "mktemp" in mx_clip and "grep" in mx_clip and "wc -l" in mx_clip,
-                f"Matrix Done returned patched fan-out bash to prompt (got={mx_clip!r})",
+                "grep" in mx_clip and "ERROR" in mx_clip and "probe" not in mx_clip,
+                f"Matrix Done returned zero-overhead KDL pipeline to prompt (got={mx_clip!r})",
             )
             send_text("i")
             time.sleep(0.1)
             send_key("ctrl-c")
             time.sleep(0.15)
 
-            # Visual huge-script import test (variables, 6-stage pipeline, if/else, for, while, &&/||)
-            ipc_cmd({"op": "open-matrix-block"})
-            time.sleep(0.85)
-            huge_vis = (
-                'APP_DIR="/var/log/app"\n'
-                'export MODE="prod"\n'
-                "find . -type f -name '*.log' | grep -i error | sed 's/ERROR/ERR/g' | sort -u | head -n 10 | wc -l\n"
-                "if [ -f app.log ]; then echo found; else echo missing; fi\n"
-                'for f in *.log; do [ -e "$f" ] || continue; echo "$f"; done\n'
-                "echo step1 && echo step2 || true"
-            )
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "open_session",
-                    "session_id": "huge-vis-verify",
-                    "mode": "file",
-                    "cwd": "/tmp",
-                    "cmd": huge_vis,
-                    "start_collapsed": False,
-                },
-                "fit": True,
-            })
-            time.sleep(0.55)
-            matrix_ipc({"action": "ui", "tab": "inspector", "fit": True})
-            time.sleep(0.35)
-            shot("29_matrix_huge_script.png")
-
-            # Visual Milestones A & B showcase: Blocks shelf + Sub-Grid block + Solo (`s`) + Universal Scope (`status`) + Pre-Cord stub!
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "open_session",
-                    "session_id": "subgrid-solo-vis",
-                    "mode": "scratch",
-                    "cwd": "/tmp",
-                    "cmd": None,
-                },
-            })
-            time.sleep(0.25)
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "drop_terminal_block",
-                    "block_id": 99,
-                    "cmd": f"cat {mx_log}",
-                    "cwd": "/var/log",
-                    "spool_path": mx_log,
-                    "gx": 2,
-                    "gy": 6,
-                },
-            })
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "keep-lines", "target_node": 1, "target_port": "out", "target_side": "out"}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "text", "value": "error"}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "count-lines", "target_node": 2, "target_port": "out", "target_side": "out"}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "probe", "gx": 22, "gy": 18}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 1, "from_port": "status", "to_node": 4, "to_port": "in"}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "print", "gx": 2, "gy": 18}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "text", "value": "$DEPLOY_ENV"}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_solo", "node_id": 2}, "fit": True})
-            time.sleep(0.35)
-            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
-            matrix_ipc({"action": "ui", "cat": "blocks", "tab": "inspector", "fit": True})
-            time.sleep(0.35)
-            shot("25i_matrix_subgrid_solo_precords.png")
-
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_solo", "node_id": None}, "fit": True})
-            time.sleep(0.25)
-            matrix_ipc({"action": "select", "node_ids": [1], "wire_ids": []})
-            time.sleep(0.3)
-            shot("25j_matrix_subgrid_inspector.png")
-
-            # Verify direct inline typing inside a node card (`Input.new` inside grep card) & Close Confirmation Modal!
-            matrix_ipc({"action": "ui", "zoom": 0.9, "inlineEdit": {"nodeId": 2, "field": "text"}})
-            time.sleep(0.35)
-            shot("25k_matrix_inline_node_edit.png")
-            matrix_ipc({"action": "ui", "inlineEdit": False, "closeModal": True})
-            time.sleep(0.3)
-            shot("25l_matrix_close_modal.png")
-            matrix_ipc({"action": "ui", "closeModal": False})
-            time.sleep(0.2)
-
-            # Visual showcase: Bitwig flush module-on-module docking + thick colored outer borders (no top line!) + Effect card!
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "open_session",
-                    "session_id": "dock-borders-vis",
-                    "mode": "scratch",
-                    "cwd": "/tmp",
-                    "cmd": "echo alpha | wc -l",
-                    "start_collapsed": False,
-                },
-            })
-            time.sleep(0.25)
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "dock_module",
-                    "node_id": None,
-                    "node_type": "keep-lines",
-                    "target_node": 2,
-                    "side": "left",
-                    "auto_wire": True,
-                },
-            })
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "text", "value": "alpha"}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "make-dir", "gx": 2, "gy": 18}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "path", "value": "dist/out"}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
-            matrix_ipc({"action": "ui", "cat": "all", "tab": "inspector", "fit": True})
-            time.sleep(0.35)
-            shot("25m_matrix_flush_dock_borders.png")
-
-            # Visual showcase: Unix PortMode (`int`/`arg`) + `set-var` hoisting + `math` & `compare` nodes!
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "open_session",
-                    "session_id": "modes-math-cmp-vis",
-                    "mode": "scratch",
-                    "cwd": "/tmp",
-                    "cmd": f"cat {mx_log} | wc -l",
-                    "start_collapsed": False,
-                },
-            })
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "set-var", "gx": 42, "gy": 2}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "name", "value": "COUNT"}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 2, "from_port": "out", "to_node": 3, "to_port": "arg:value"}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "math", "gx": 64, "gy": 2}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "op", "value": "*"}})
-            time.sleep(0.15)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "b", "value": "2"}})
-            time.sleep(0.15)
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 3, "from_port": "value", "to_node": 4, "to_port": "arg:a"}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "compare", "gx": 64, "gy": 15}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "op", "value": ">"}})
-            time.sleep(0.15)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "b", "value": "10"}})
-            time.sleep(0.15)
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 3, "from_port": "value", "to_node": 5, "to_port": "arg:a"}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "select", "node_ids": [5], "wire_ids": []})
-            matrix_ipc({"action": "ui", "cat": "variables", "tab": "inspector", "fit": True})
-            time.sleep(0.35)
-            shot("25n_matrix_math_compare_var_hoist.png")
-
-            # Visual showcase: Checkpoint 1 — Extra flags + `--help` chips + Dry-Run Effects Ledger & unified file diff!
-            cp1_dir = "/tmp/mx_vis_cp1"
-            os.makedirs(cp1_dir, exist_ok=True)
-            with open(os.path.join(cp1_dir, "errors.log"), "w") as f_cp1:
-                f_cp1.write("10:00 ERROR legacy_timeout\n10:02 error db_timeout\n")
-            with open(os.path.join(cp1_dir, "stale.tmp"), "w") as f_cp1:
-                f_cp1.write("tmp\n")
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "open_session",
-                    "session_id": "cp1-effects-vis",
-                    "mode": "scratch",
-                    "cwd": cp1_dir,
-                    "cmd": f"cat {mx_log} | grep -i error | head -n 3",
-                    "start_collapsed": False,
-                },
-            })
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "extra_flags", "value": "-n --color=never"}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_port", "node_type": "save-copy", "target_node": 3, "target_port": "out", "target_side": "out"}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "file", "value": "errors.log"}})
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "make-dir", "gx": 2, "gy": 16}})
-            time.sleep(0.15)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "path", "value": "dist/out"}})
-            time.sleep(0.15)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "command", "gx": 24, "gy": 16}})
-            time.sleep(0.15)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 6, "field": "raw", "value": "rm *.tmp"}})
-            time.sleep(0.25)
-            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
-            matrix_ipc({"action": "ui", "cat": "shell", "tab": "inspector", "liveOutTab": "effects", "fit": True})
-            time.sleep(0.35)
-            shot("25o_matrix_effects_ledger_diff.png")
-
-            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
-            matrix_ipc({"action": "ui", "showFlagHints": True})
-            time.sleep(0.55)
-            shot("25p_matrix_extra_flags_help.png")
-            matrix_ipc({"action": "ui", "showFlagHints": False, "liveOutTab": "output"})
-            import shutil as _sh_cp1
-            _sh_cp1.rmtree(cp1_dir, ignore_errors=True)
-
-            # Visual showcase: Checkpoint 2 — Power Pack (`awk`/`jq` code-faceplates + recipes, `fzf` mock picker, `cut`, `write >`, `curl`)!
-            cp2_dir = "/tmp/mx_vis_cp2"
-            os.makedirs(cp2_dir, exist_ok=True)
-            with open(os.path.join(cp2_dir, "picked.txt"), "w") as f_cp2:
-                f_cp2.write("legacy.log\n")
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "open_session",
-                    "session_id": "cp2-awk-jq-vis",
-                    "mode": "scratch",
-                    "cwd": cp2_dir,
-                    "cmd": None,
-                },
-            })
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "print", "gx": 2, "gy": 2}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 1, "field": "text", "value": "10,alpha\n25,beta\n5,gamma"}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "awk", "gx": 22, "gy": 2}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_fields", "node_id": 2, "fields": {"sep": ",", "program": "{ s += $1 } END { print s }"}}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 1, "from_port": "out", "to_node": 2, "to_port": "in"}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "print", "gx": 2, "gy": 15}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "text", "value": '[{"name":"alpha"},{"name":"beta"}]'}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "jq", "gx": 22, "gy": 15}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "filter", "value": ".[] | .name"}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 3, "from_port": "out", "to_node": 4, "to_port": "in"}})
-            time.sleep(0.35)
-            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
-            matrix_ipc({"action": "ui", "cat": "text", "tab": "inspector", "fit": True})
-            time.sleep(0.35)
-            shot("25q_matrix_power_pack_awk_jq_recipes.png")
-
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "open_session",
-                    "session_id": "cp2-fzf-write-vis",
-                    "mode": "scratch",
-                    "cwd": cp2_dir,
-                    "cmd": None,
-                },
-            })
-            time.sleep(0.2)
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "print", "gx": 2, "gy": 2}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 1, "field": "text", "value": "src/main.rs:12:err\nsrc/ops.rs:48:warn\nsrc/graph.rs:99:ok"}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "fzf", "gx": 22, "gy": 2}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 1, "from_port": "out", "to_node": 2, "to_port": "in"}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 2, "field": "mock_pick", "value": 1}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "cut-cols", "gx": 42, "gy": 2}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 2, "from_port": "out", "to_node": 3, "to_port": "in"}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "write-file", "gx": 62, "gy": 2}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 4, "field": "file", "value": "picked.txt"}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 3, "from_port": "out", "to_node": 4, "to_port": "in"}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "curl", "gx": 2, "gy": 15}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 5, "field": "method", "value": "POST"}})
-            time.sleep(0.4)
-            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
-            matrix_ipc({"action": "ui", "cat": "io", "tab": "inspector", "fit": True})
-            time.sleep(0.35)
-            shot("25r_matrix_fzf_mock_write_curl.png")
-            _sh_cp1.rmtree(cp2_dir, ignore_errors=True)
-
-            # Visual showcase: Checkpoint 3 — True Nested Sub-Grids (`for` Iteration Scrubber, `if/else` THEN/ELSE lanes, `fn()`, `rg-fzf` import)!
-            cp3_dir = "/tmp/mx_vis_cp3"
-            os.makedirs(cp3_dir, exist_ok=True)
-            with open(os.path.join(cp3_dir, "alpha.log"), "w") as f3:
-                f3.write("INFO alpha service ok\n")
-            with open(os.path.join(cp3_dir, "beta.log"), "w") as f3:
-                f3.write("ERROR beta timeout 504\nWARN beta retry\n")
-            with open(os.path.join(cp3_dir, "gamma.log"), "w") as f3:
-                f3.write("INFO gamma healthy\n")
-
-            # Shot 25s: Inside `for f in *.log` Sub-Grid with Iteration Scrubber on `beta.log` (2/3) feeding live `cat "$f"` -> `grep` -> `Scope`!
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "open_session",
-                    "session_id": "cp3-loop-subgrid-vis",
-                    "mode": "scratch",
-                    "cwd": cp3_dir,
-                    "cmd": 'for f in *.log; do [ -e "$f" ] || continue; cat "$f" | grep -i beta; done',
-                },
-            })
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "dive_subgrid", "node_id": 1, "lane": None}, "fit": True})
-            time.sleep(0.25)
-            matrix_ipc({"action": "cmd", "payload": {"op": "set_subgrid_iter", "index": 1}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "probe", "gx": 44, "gy": 2}})
-            matrix_ipc({"action": "cmd", "payload": {"op": "connect", "from_node": 2, "from_port": "out", "to_node": 3, "to_port": "in"}})
-            time.sleep(0.35)
-            matrix_ipc({"action": "ui", "cat": "loops", "tab": "inspector", "fit": True})
-            time.sleep(0.35)
-            shot("25s_matrix_subgrid_loop_scrubber.png")
-
-            # Shot 25t: Root canvas of an `rg-fzf`-style script with `fn()` (`die()`), `for cmd in rg fzf bat jq`, and `if` (`● THEN` active pill + `↘ Dive` buttons)!
-            rg_vis_src = (
-                'die() {\n  echo "error: $1" >&2\n  exit 1\n}\n'
-                'for cmd in rg fzf bat jq; do echo "$cmd"; done\n'
-                'if [ -f alpha.log ]; then cat alpha.log | grep -i alpha; else echo missing; fi\n'
-            )
-            matrix_ipc({
-                "action": "cmd",
-                "payload": {
-                    "op": "open_session",
-                    "session_id": "cp3-if-fn-vis",
-                    "mode": "scratch",
-                    "cwd": cp3_dir,
-                    "cmd": rg_vis_src,
-                },
-            })
-            time.sleep(0.3)
-            matrix_ipc({"action": "select", "node_ids": [3], "wire_ids": []})
-            matrix_ipc({"action": "ui", "cat": "shell", "tab": "inspector", "fit": True})
-            time.sleep(0.35)
-            shot("25t_matrix_subgrid_if_lanes_and_fn.png")
-
-            # Shot 25u: Inside `if` Sub-Grid showing `Root › if [ -f alpha.log ] [THEN]` breadcrumb + live `● THEN` / `ELSE` lane tabs!
-            matrix_ipc({"action": "cmd", "payload": {"op": "dive_subgrid", "node_id": 3, "lane": "then"}, "fit": True})
-            time.sleep(0.35)
-            matrix_ipc({"action": "ui", "cat": "conditions", "tab": "inspector", "fit": True})
-            time.sleep(0.35)
-            shot("25u_matrix_subgrid_if_then_else.png")
-            _sh_cp1.rmtree(cp3_dir, ignore_errors=True)
-
-            matrix_ipc({"action": "done", "run": False})
-            time.sleep(0.5)
-
             # Verify comet-term prompt selection highlight + copy + backspace deletion!
-            send_key("ctrl-c")
-            time.sleep(0.15)
             send_text("echo hello_world_select")
             time.sleep(0.15)
             ipc_cmd({"op": "select-prompt", "start": 5, "end": 16})
