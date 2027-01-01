@@ -1750,18 +1750,28 @@ def run_visual(shots_dir, use_os_keys=False):
             nv2 = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
             shot("25d2_matrix_embedded_nvim_kdl.png")
             check(
-                nv2.get("tab") == "kdl" and nv2.get("tid") == nv1.get("tid"),
+                nv2.get("tab") == "kdl" and nv2.get("split") is False and nv2.get("tid") == nv1.get("tid"),
                 f"Embedded Neovim switched to node.kdl inside same tid (before={nv1.get('tid')}, after={nv2})",
             )
 
-            # Toggle Fullscreen -> MUST re-attach the EXACT SAME live Neovim tid (zero restart)!
+            # Toggle Split Screen (run.sh | node.kdl side-by-side via native :vsplit in SAME tid)!
+            matrix_ipc({"action": "nvim_editor", "op": "toggle_split", "dumpTo": nv_dump})
+            time.sleep(0.55)
+            nv2b = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            shot("25d2b_matrix_embedded_nvim_split.png")
+            check(
+                nv2b.get("split") is True and nv2b.get("tid") == nv1.get("tid") and nv2b.get("open") is True,
+                f"Embedded Neovim split screen opened run.sh | node.kdl inside same tid (state={nv2b})",
+            )
+
+            # Toggle Fullscreen while in Split mode -> MUST keep exact same live tid (zero restart)!
             matrix_ipc({"action": "nvim_editor", "op": "toggle_fullscreen", "dumpTo": nv_dump})
             time.sleep(0.55)
             nv3 = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
             shot("25d3_matrix_embedded_nvim_fullscreen.png")
             check(
-                nv3.get("fullscreen") is True and nv3.get("tid") == nv1.get("tid") and nv3.get("open") is True,
-                f"Embedded Neovim fullscreen kept exact same live tid with zero restart (state={nv3})",
+                nv3.get("fullscreen") is True and nv3.get("split") is True and nv3.get("tid") == nv1.get("tid") and nv3.get("open") is True,
+                f"Embedded Neovim fullscreen split kept exact same live tid with zero restart (state={nv3})",
             )
 
             # Restore back to floating and close cleanly!
