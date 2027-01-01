@@ -1653,12 +1653,54 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "hover": None})
             time.sleep(0.2)
 
-            # Shot 25b2: Click-to-Pin Scrollable Wire Monitor (with scrollbar, Wrap, Copy, Close `×`)!
+            # Shot 25b2: Click-to-Pin World-Space Wire Monitor (Search bar, native Scrollbar, Wrap, Copy, Max, resize corner)!
             matrix_ipc({"action": "ui", "pinWire": 2})
             time.sleep(0.35)
             shot("25b2_matrix_pinned_wire_monitor.png")
+
+            # Shot 25b3: Resize pinned monitor into a big window + live Search filter + scrollbar verification!
+            pw_dump = "/tmp/mx_pwire_verify.json"
+            try:
+                os.remove(pw_dump)
+            except OSError:
+                pass
+            matrix_ipc({"action": "ui", "pinWireOpts": {"wireId": 2, "w": 680, "h": 340, "query": "oom", "filterMode": True, "wrap": False, "dumpTo": pw_dump}})
+            time.sleep(0.35)
+            pw_state = {}
+            if os.path.isfile(pw_dump):
+                with open(pw_dump, "r", encoding="utf-8") as fh:
+                    pw_state = json.loads(fh.read())
+            check(
+                pw_state.get("w") == 680 and pw_state.get("h") == 340 and pw_state.get("matchCount", 0) >= 1 and pw_state.get("displayCount") == pw_state.get("matchCount"),
+                f"Pinned wire monitor resized (680x340) and filtered 'oom' (state={pw_state})",
+            )
+            shot("25b3_matrix_pinned_wire_search_resized.png")
+
+            # Shot 25b4: Maximized big window + All-lines highlight mode + Wrap ON + native scroll_to_item verification!
+            matrix_ipc({"action": "ui", "pinWireOpts": {"wireId": 2, "maximized": True, "query": "ERROR", "filterMode": False, "wrap": True, "scrollToItem": 12}})
+            time.sleep(0.35)
+            matrix_ipc({"action": "ui", "pinWireOpts": {"wireId": 2, "dumpTo": pw_dump}})
+            time.sleep(0.25)
+            pw_big = {}
+            if os.path.isfile(pw_dump):
+                with open(pw_dump, "r", encoding="utf-8") as fh:
+                    pw_big = json.loads(fh.read())
+            check(
+                pw_big.get("maximized") is True and pw_big.get("wrap") is True and pw_big.get("matchCount", 0) >= 5,
+                f"Pinned wire monitor maximized with All-mode highlight & Wrap ON (state={pw_big})",
+            )
+            shot("25b4_matrix_pinned_wire_maximized.png")
+            try:
+                os.remove(pw_dump)
+            except OSError:
+                pass
             matrix_ipc({"action": "ui", "pinWire": None})
             time.sleep(0.2)
+
+            # Shot 25b5: Multi-Select Inspector (clickable mini-chips + combined timing + boundary output)!
+            matrix_ipc({"action": "select", "node_ids": [1, 4], "wire_ids": []})
+            time.sleep(0.25)
+            shot("25b5_matrix_multiselect_inspector.png")
 
             # Shot 25c: Node Config (.kdl) editor on `grep` + KDL Layout Widgets reference!
             matrix_ipc({"action": "select", "node_ids": [4], "wire_ids": []})
@@ -1676,10 +1718,47 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "floatingEditor": {"close": True}})
             time.sleep(0.2)
 
-            # Shot 25d2: Floating Workbench on `grep` (node 4) in Split mode (`run.sh` + `$VAR` chips | pure `node.kdl` + Live 3-line Micro-Output + tether!)
-            matrix_ipc({"action": "ui", "cat": "all", "tab": "inspector", "floatingEditor": {"nodeId": 4, "tab": "bash", "split": True, "w": 760, "h": 420, "x": 140, "y": 40}})
+            # Shot 25d2: World-Space Floating Workbench on `grep` (node 4) in Split mode (`run.sh` + `$VAR` chips | pure `node.kdl` + Focus + Live Micro-Output + tether!)
+            fe_dump = "/tmp/mx_fe_world_verify.json"
+            try:
+                os.remove(fe_dump)
+            except OSError:
+                pass
+            matrix_ipc({"action": "ui", "cat": "all", "tab": "inspector", "floatingEditor": {"nodeId": 4, "tab": "bash", "split": True, "w": 760, "h": 420, "x": 140, "y": 40, "dumpTo": fe_dump}})
             time.sleep(0.4)
+            fe1 = json.loads(open(fe_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_dump) else {}
             shot("25d2_matrix_floating_workbench_grep_split.png")
+
+            # Verify TRUE world-space movement (ZERO clamping!): pan canvas by (-220, -80) and verify screenX/screenY glide identically!
+            matrix_ipc({"action": "ui", "pan": {"dx": -220, "dy": -80}, "floatingEditor": {"nodeId": 4, "dumpTo": fe_dump}})
+            time.sleep(0.3)
+            fe2 = json.loads(open(fe_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_dump) else {}
+            check(
+                fe1 and fe2 and abs((fe2.get("screenX", 0) - fe1.get("screenX", 0)) - (-220)) <= 2 and abs((fe2.get("screenY", 0) - fe1.get("screenY", 0)) - (-80)) <= 2,
+                f"Floating editor moves in true world-space with canvas pan (before={(fe1.get('screenX'), fe1.get('screenY'))}, after={(fe2.get('screenX'), fe2.get('screenY'))})",
+            )
+            # Move floating editor far offscreen to verify zero viewport clamping + offscreen Focus return pill, then Focus back!
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "wx": 3200, "wy": 1400, "dumpTo": fe_dump}})
+            time.sleep(0.3)
+            fe_off = json.loads(open(fe_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_dump) else {}
+            check(
+                fe_off.get("wx") == 3200 and fe_off.get("screenX", 0) > 1500,
+                f"Floating editor is completely unclamped in world-space (state={fe_off})",
+            )
+            shot("25d2b_matrix_world_editor_offscreen_pill.png")
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "focus": True, "dumpTo": fe_dump}})
+            time.sleep(0.3)
+            fe_foc = json.loads(open(fe_dump, "r", encoding="utf-8").read()) if os.path.isfile(fe_dump) else {}
+            check(
+                0 <= fe_foc.get("screenX", -999) <= 600 and 0 <= fe_foc.get("screenY", -999) <= 500,
+                f"Floating editor Focus button smoothly centers camera on offscreen editor (screen={(fe_foc.get('screenX'), fe_foc.get('screenY'))})",
+            )
+            try:
+                os.remove(fe_dump)
+            except OSError:
+                pass
+            matrix_ipc({"action": "ui", "fit": True, "floatingEditor": {"nodeId": 4, "x": 140, "y": 40}})
+            time.sleep(0.25)
 
             # Shot 25d3: Floating Workbench native `TextView.markdown` Help tab rendering `README.md`!
             matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "tab": "help", "split": False, "w": 540, "h": 380}})
