@@ -1681,10 +1681,38 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.4)
             shot("25d2_matrix_floating_workbench_grep_split.png")
 
-            # Shot 25d3: Floating Workbench `? Help` tab rendering `README.md`!
-            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "tab": "help", "split": False, "w": 520, "h": 360}})
+            # Shot 25d3: Floating Workbench native `TextView.markdown` Help tab rendering `README.md`!
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "tab": "help", "split": False, "w": 540, "h": 380}})
             time.sleep(0.35)
             shot("25d3_matrix_floating_help_readme.png")
+
+            # Real `$EDITOR` launch test: materialize bundle (.matrix_env.sh + run.sh + node.kdl + README.md)
+            # and verify an actual Neovim split tab opens in Herdr, then close & factory-reset cleanly!
+            tabs_pre_ed = {t["id"] for s in json.loads(run(["herdr-app", "ls"]).stdout).get("spaces", []) for t in s.get("tabs", [])}
+            matrix_ipc({"action": "ui", "floatingEditor": {"nodeId": 4, "openExternal": True}})
+            time.sleep(1.3)
+            shot("25d4_matrix_external_editor_nvim.png")
+            tabs_post_ed = [t for s in json.loads(run(["herdr-app", "ls"]).stdout).get("spaces", []) for t in s.get("tabs", []) if t["id"] not in tabs_pre_ed]
+            bdir_grep = os.path.expanduser("~/.config/matrix/nodes/keep-lines")
+            check(
+                len(tabs_post_ed) >= 1 and "edit" in tabs_post_ed[0].get("name", "").lower(),
+                f"Matrix $EDITOR button opened real Neovim tab (tabs={[(t['id'], t.get('name')) for t in tabs_post_ed]})",
+            )
+            check(
+                all(os.path.isfile(os.path.join(bdir_grep, fn)) for fn in ["node.kdl", "run.sh", ".matrix_env.sh", "README.md"]),
+                f"Matrix $EDITOR materialized full node bundle with .matrix_env.sh in {bdir_grep}",
+            )
+            for et in tabs_post_ed:
+                run(["herdr-app", "do", "tab.close", "--id", et["id"]])
+            time.sleep(0.45)
+            if mx_tab:
+                run(["herdr-app", "do", "tab.select", "--id", mx_tab], check=True)
+                time.sleep(0.45)
+            run(["herdr-app", "do", "layout.hide", "--id", "ram-terminals"])
+            run(["herdr-app", "do", "layout.show", "--id", "ram-matrix"])
+            time.sleep(0.35)
+            matrix_ipc({"action": "cmd", "payload": {"op": "reset_factory_node", "node_type": "keep-lines"}})
+            time.sleep(0.25)
             matrix_ipc({"action": "ui", "floatingEditor": {"close": True}, "editKdl": False, "cat": "all", "tab": "inspector", "inspectorWidth": 376})
             time.sleep(0.2)
 
