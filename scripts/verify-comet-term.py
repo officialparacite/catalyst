@@ -19,6 +19,7 @@ import json
 import os
 import pty
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -1775,7 +1776,39 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "openCatMenu": False, "deleteCategory": {"id": "docker-ops", "deleteNodes": False}})
             time.sleep(0.2)
 
-            # Shot 25d..25d3: Embedded Chromeless Neovim Floating Window + Tab Switch + Zero-Restart Fullscreen Toggle!
+            # Shot 25c4: Mods Browser right-click node context menu (Phase B)
+            matrix_ipc({"action": "ui", "cat": "all", "openPalNodeMenu": "grep"})
+            time.sleep(0.25)
+            shot("25c4_matrix_palnode_menu.png")
+            matrix_ipc({"action": "ui", "openPalNodeMenu": False})
+            time.sleep(0.15)
+
+            # Shot 25c5: Editable IN working directory (IN.cwd) + scoped `(cd ... && ...)` Bash (Phase B)
+            st_dump = "/tmp/mx_state_verify.json"
+            try:
+                os.remove(st_dump)
+            except OSError:
+                pass
+            matrix_ipc({"action": "select", "node_ids": [2], "wire_ids": []})
+            matrix_ipc({"action": "ui", "setSessionCwd": "/tmp", "dumpStateTo": st_dump})
+            time.sleep(0.35)
+            in_st1 = json.loads(open(st_dump, "r", encoding="utf-8").read()) if os.path.isfile(st_dump) else {}
+            check(
+                in_st1.get("cwd") == "/tmp" and in_st1.get("bash", "").startswith("(cd /tmp && "),
+                f"Editable IN.cwd scoped Bash to /tmp cleanly (state={in_st1})",
+            )
+            shot("25c5_matrix_editable_in_cwd.png")
+            matrix_ipc({"action": "ui", "setSessionCwd": "", "dumpStateTo": st_dump})
+            time.sleep(0.25)
+            in_st2 = json.loads(open(st_dump, "r", encoding="utf-8").read()) if os.path.isfile(st_dump) else {}
+            check(
+                in_st2.get("cwd") == in_st2.get("orig_cwd") and not in_st2.get("bash", "").startswith("(cd "),
+                f"Resetting IN.cwd restored orig_cwd with zero cd wrapper (state={in_st2})",
+            )
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            time.sleep(0.15)
+
+            # Shot 25d..25d3: Embedded Chromeless Neovim Floating Window + 2 Simultaneous Editors + Tab Switch + Fullscreen!
             nv_dump = "/tmp/mx_nvim_verify.json"
             try:
                 os.remove(nv_dump)
@@ -1815,6 +1848,29 @@ def run_visual(shots_dir, use_os_keys=False):
                 nv2b.get("split") is True and nv2b.get("tid") == nv1.get("tid") and nv2b.get("open") is True,
                 f"Embedded Neovim split screen opened run.sh | node.kdl inside same tid (state={nv2b})",
             )
+
+            # Phase C: Open a SECOND simultaneous floating Neovim editor (`cat`, node 1) alongside `grep` (node 4)!
+            matrix_ipc({"action": "nvim_editor", "op": "open", "nodeId": 1, "tab": "bash", "dumpTo": nv_dump})
+            time.sleep(1.1)
+            nv_two = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            shot("25d2c_matrix_two_nvim_editors.png")
+            ed1_id = nv1.get("editorId")
+            ed2_id = nv_two.get("editorId")
+            open_tids = {e.get("tid") for e in (nv_two.get("openEditors") or []) if e.get("tid")}
+            check(
+                nv_two.get("openCount") == 2 and len(open_tids) == 2 and ed2_id and ed2_id != ed1_id,
+                f"Two simultaneous independent Neovim windows opened (state={nv_two})",
+            )
+            # Close ONLY editor #2 -> editor #1 (`grep`) MUST stay open untouched!
+            matrix_ipc({"action": "nvim_editor", "op": "close_discard", "editorId": ed2_id, "dumpTo": nv_dump})
+            time.sleep(0.55)
+            nv_one_left = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            check(
+                nv_one_left.get("openCount") == 1 and nv_one_left.get("tid") == nv1.get("tid"),
+                f"Closing 2nd Neovim left 1st Neovim alive untouched (state={nv_one_left})",
+            )
+            matrix_ipc({"action": "cmd", "payload": {"op": "reset_factory_node", "node_type": "cat"}})
+            time.sleep(0.2)
 
             # Toggle Fullscreen while in Split mode -> MUST keep exact same live tid (zero restart)!
             matrix_ipc({"action": "nvim_editor", "op": "toggle_fullscreen", "dumpTo": nv_dump})
@@ -1922,6 +1978,118 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.25)
             matrix_ipc({"action": "ui", "cat": "all", "inspectorWidth": 376})
             time.sleep(0.2)
+
+            # Shot 25i: Phase D — Step-by-Step Debugger + Breakpoints + `[ ↺ ] [ ▶ Continue ] [ ⏭ 1/2 ]` (Reset on LEFT!)
+            matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
+            matrix_ipc({"action": "ui", "toggleBreakpoint": 4, "fit": True})
+            time.sleep(0.25)
+            matrix_ipc({"action": "ui", "debugContinue": True, "dumpStateTo": st_dump})
+            time.sleep(0.5)
+            dbg1 = json.loads(open(st_dump, "r", encoding="utf-8").read()) if os.path.isfile(st_dump) else {}
+            dbg_v1 = dbg1.get("debug") or {}
+            nodes_by_id = {n["id"]: n for n in (dbg1.get("nodes") or [])}
+            check(
+                dbg_v1.get("active") is True
+                and dbg_v1.get("done_count") == 1
+                and dbg_v1.get("paused_at_breakpoint") is True
+                and dbg_v1.get("next_node_id") == 4
+                and nodes_by_id.get(1, {}).get("debug_state") == "done"
+                and nodes_by_id.get(4, {}).get("debug_state") == "paused_bp",
+                f"DebugContinue ran cat and paused right before breakpoint on grep (state={dbg1})",
+            )
+            shot("25i_matrix_step_debugger_breakpoint.png")
+            # Step once -> finishes `grep`, synthesizes `last_run` with 13 matching ERROR lines!
+            matrix_ipc({"action": "ui", "debugStep": True, "dumpStateTo": st_dump})
+            time.sleep(0.5)
+            dbg2 = json.loads(open(st_dump, "r", encoding="utf-8").read()) if os.path.isfile(st_dump) else {}
+            check(
+                (dbg2.get("debug") or {}).get("done_count") == 2
+                and (dbg2.get("last_run") or {}).get("exit_code") == 0
+                and (dbg2.get("last_run") or {}).get("total_stdout_lines") == 13,
+                f"DebugStep finished grep and synthesized last_run (state={dbg2})",
+            )
+            # Reset clears debug state cleanly & remove breakpoint
+            matrix_ipc({"action": "ui", "debugReset": True, "toggleBreakpoint": 4, "dumpStateTo": st_dump})
+            time.sleep(0.3)
+            dbg3 = json.loads(open(st_dump, "r", encoding="utf-8").read()) if os.path.isfile(st_dump) else {}
+            check(
+                dbg3.get("debug") is None and dbg3.get("has_breakpoints") is False,
+                f"DebugReset cleared debugger and removed breakpoint cleanly (state={dbg3})",
+            )
+
+            # Shot 25j: Phase D — Interactive Floating-PTY Run (`effect="interactive"` pauses for input & resumes!)
+            pty_proj = "/tmp/mx_vis_pty_proj"
+            pty_node_dir = os.path.join(pty_proj, ".matrix", "nodes", "ask-name")
+            os.makedirs(pty_node_dir, exist_ok=True)
+            with open(os.path.join(pty_node_dir, "node.kdl"), "w", encoding="utf-8") as _kf:
+                _kf.write(
+                    'node "ask-name" family="custom" effect="interactive" summary="Ask user name" {\n'
+                    '  ports {\n'
+                    '    out "out" kind="stream" help="greeting"\n'
+                    '  }\n'
+                    '}\n'
+                )
+            with open(os.path.join(pty_node_dir, "run.sh"), "w", encoding="utf-8") as _rf:
+                _rf.write('read -r -p "Name: " _n\nprintf "HELLO_%s\\n" "$_n"\n')
+            pty_dump = "/tmp/mx_runpty_verify.json"
+            try:
+                os.remove(pty_dump)
+            except OSError:
+                pass
+            try:
+                matrix_ipc({"action": "ui", "setSessionCwd": pty_proj})
+                time.sleep(0.35)
+                matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "ask-name", "gx": 6, "gy": 30}})
+                time.sleep(0.35)
+                matrix_ipc({"action": "ui", "dumpStateTo": st_dump})
+                time.sleep(0.2)
+                st_i = json.loads(open(st_dump, "r", encoding="utf-8").read()) if os.path.isfile(st_dump) else {}
+                ask_id = next((n["id"] for n in (st_i.get("nodes") or []) if n.get("node_type") == "ask-name"), None)
+                check(ask_id is not None, f"Project-local interactive node 'ask-name' spawned (nodes={st_i.get('nodes')})")
+                if ask_id is not None:
+                    # Trigger interactive Run via floating PTY (connect ask-name -> OUT first? No, `active_routed_nodes` already treats `Interactive` as an active sink!)
+                    matrix_ipc({"action": "ui", "runInteractive": True})
+                    time.sleep(1.0)
+                    matrix_ipc({"action": "run_pty", "op": "status", "dumpTo": pty_dump})
+                    time.sleep(0.25)
+                    rp_live = json.loads(open(pty_dump, "r", encoding="utf-8").read()) if os.path.isfile(pty_dump) else {}
+                    shot("25j_matrix_interactive_pty_overlay.png")
+                    check(
+                        rp_live.get("running") is True and bool(rp_live.get("tid")) and bool(rp_live.get("overlayId")),
+                        f"Interactive floating PTY overlay launched and paused waiting for user input (state={rp_live})",
+                    )
+                    # Type user input into live floating PTY and press Enter!
+                    matrix_ipc({"action": "run_pty", "op": "send_keys", "keys": "CatalystUser\r"})
+                    rp_done = {}
+                    for _ in range(20):
+                        time.sleep(0.25)
+                        matrix_ipc({"action": "run_pty", "op": "status", "dumpTo": pty_dump})
+                        time.sleep(0.15)
+                        if os.path.isfile(pty_dump):
+                            rp_done = json.loads(open(pty_dump, "r", encoding="utf-8").read())
+                            if rp_done.get("running") is False:
+                                break
+                    lr_pty = rp_done.get("lastRun") or {}
+                    check(
+                        rp_done.get("running") is False
+                        and lr_pty.get("exit_code") == 0
+                        and "HELLO_CatalystUser" in (lr_pty.get("stdout_lines") or []),
+                        f"Interactive PTY captured typed input and returned HELLO_CatalystUser into Matrix RUN OUTPUT (state={rp_done})",
+                    )
+                    # Clean up ask-name node & restore orig_cwd
+                    matrix_ipc({"action": "cmd", "payload": {"op": "delete_selection", "node_ids": [ask_id], "wire_ids": []}})
+                    time.sleep(0.25)
+            finally:
+                matrix_ipc({"action": "ui", "setSessionCwd": ""})
+                time.sleep(0.25)
+                shutil.rmtree(pty_proj, ignore_errors=True)
+                for _tf in (st_dump, pty_dump):
+                    try:
+                        os.remove(_tf)
+                    except OSError:
+                        pass
+            leaked_pty = glob.glob("/tmp/mx_pty_*")
+            check(len(leaked_pty) == 0, f"Zero leaked /tmp/mx_pty_* files (found={leaked_pty})")
 
             # Shot 25e: Inline typing inside `cat` card showing live Path Suggestions dropdown + Herdr Files drop test!
             matrix_ipc({"action": "ui", "zoom": 0.95, "inlineEdit": {"nodeId": 1, "field": "paths"}})
