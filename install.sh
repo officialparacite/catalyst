@@ -19,7 +19,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-STAMP=$(date +%Y%m%d%H%M%S)
+STAMP=$(date +%Y%m%d%H%M%S)-$$
 H=${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}
 CONF=${XDG_CONFIG_HOME:-$HOME/.config}
 BIN=$HOME/.local/bin
@@ -45,6 +45,7 @@ if [ "$(id -u)" = 0 ]; then
 fi
 
 notes=() changed=0 failed=0
+TMPFILES=()
 say() { printf 'catalyst: %s\n' "$*"; }
 note() { notes+=("$*"); }
 # run CMD...: do it, or under --dry-run only say it.
@@ -52,6 +53,10 @@ run() { if [ "$DRY" = 1 ]; then say "would run: $*"; else "$@"; fi; }
 have() { command -v "$1" > /dev/null 2>&1; }
 
 cleanup_stage() {
+  local tf
+  for tf in "${TMPFILES[@]}"; do
+    rm -f "$tf" 2> /dev/null || true
+  done
   rm -rf "$H/.stage-catalyst-$STAMP" 2> /dev/null || true
 }
 trap cleanup_stage EXIT
@@ -135,7 +140,7 @@ rust() {
   have cargo && return 0
   say "rust: no cargo here; installing it with rustup (into ~/.cargo, no sudo)"
   if [ "$DRY" = 1 ]; then say "would run: rustup's installer (sh.rustup.rs) -y --profile minimal"; return 0; fi
-  local f; f=$(mktemp)
+  local f; f=$(mktemp); TMPFILES+=("$f")
   curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$f"
   sh "$f" -y --profile minimal
   rm -f "$f"
@@ -147,7 +152,7 @@ herdr_app() {
   if have herdr-app; then return 0; fi
   say "herdr: no herdr-app here; running Herdr's own installer (releases.herdr.dev)"
   if [ "$DRY" = 1 ]; then say "would run: https://releases.herdr.dev/app/install.sh"; return 0; fi
-  local f; f=$(mktemp)
+  local f; f=$(mktemp); TMPFILES+=("$f")
   curl -fsSL --retry 3 https://releases.herdr.dev/app/install.sh -o "$f"
   sh "$f" || note "Herdr's installer failed: install the Herdr app from herdr.dev, then run install.sh again"
   rm -f "$f"
@@ -157,7 +162,7 @@ herdr_app() {
 
 # The files Herdr writes into every mod folder; never copied, never compared.
 GENERATED=(gpui-kit.d.ts herdr.d.ts jsconfig.json)
-same_dir() { diff -rq -x gpui-kit.d.ts -x herdr.d.ts -x jsconfig.json "$1" "$2" > /dev/null 2>&1; }
+same_dir() { diff -rq --no-dereference -x gpui-kit.d.ts -x herdr.d.ts -x jsconfig.json "$1" "$2" > /dev/null 2>&1; }
 # put_dir SRC DST: DST becomes a copy of SRC, arriving whole (Herdr docks a
 # mod folder it sees without its mod.json); the one there goes to the backup.
 put_dir() {
@@ -180,21 +185,23 @@ put_dir() {
   rmdir "$stage" 2> /dev/null || true
   say "put $dst"
 }
-# put_file SRC DST: the same for one file (written beside DST, then renamed).
+# put_file SRC DST: the same for one file (staged beside DST BEFORE backup, then renamed atomically).
 put_file() {
-  local src=$1 dst=$2 rel
+  local src=$1 dst=$2 rel tmp
   [ -f "$src" ] || { note "missing in this repo: ${src#"$here"/}"; return 0; }
   if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$src" "$dst"; then return 0; fi
   changed=$((changed + 1))
   if [ "$DRY" = 1 ]; then say "would put ${src#"$here"/} at $dst"; return 0; fi
   mkdir -p "$(dirname "$dst")"
+  tmp="$dst.new-$STAMP"
+  TMPFILES+=("$tmp")
+  cp "$src" "$tmp"
   if [ -e "$dst" ] || [ -L "$dst" ]; then
     rel=${dst#"$H"/}
     mkdir -p "$BACKUP/$(dirname "$rel")"
-    mv "$dst" "$BACKUP/$rel"
+    cp -a "$dst" "$BACKUP/$rel"
   fi
-  cp "$src" "$dst.new-$STAMP"
-  mv "$dst.new-$STAMP" "$dst"
+  mv -f "$tmp" "$dst"
   say "put $dst"
 }
 
@@ -205,7 +212,7 @@ rift() {
   if ! have cargo; then note "no cargo: rift wasn't built (Rift's panel says so until it is)"; return 0; fi
   say "rift: building (cargo build --release)"
   if [ "$DRY" = 1 ]; then say "would build rift and copy it to $BIN/rift"; return 0; fi
-  log=$(mktemp)
+  log=$(mktemp); TMPFILES+=("$log")
   if ! (cd "$here/rift" && cargo build --release --locked >"$log" 2>&1); then
     tail -n 10 "$log" >&2
     rm -f "$log"
@@ -219,8 +226,10 @@ rift() {
   mkdir -p "$BIN"
   if [ -f "$BIN/rift" ] && [ ! -L "$BIN/rift" ] && cmp -s "$out" "$BIN/rift"; then return 0; fi
   changed=$((changed + 1))
-  rm -f "$BIN/rift"
-  install -m 755 "$out" "$BIN/rift"
+  local tmp="$BIN/rift.new-$STAMP"
+  TMPFILES+=("$tmp")
+  install -m 755 "$out" "$tmp"
+  mv -f "$tmp" "$BIN/rift"
   say "put $BIN/rift ($("$BIN/rift" --version 2> /dev/null | head -n 1))"
 }
 
@@ -283,7 +292,7 @@ matrix_engine() {
   if ! have cargo; then note "no cargo: matrix-core wasn't built"; return 0; fi
   say "matrix: building its engine (cargo build --release)"
   if [ "$DRY" = 1 ]; then say "would build matrix-core and copy it to $BIN/matrix-core"; return 0; fi
-  log=$(mktemp)
+  log=$(mktemp); TMPFILES+=("$log")
   if ! (cd "$here/matrix/core" && cargo build --release >"$log" 2>&1); then
     tail -n 10 "$log" >&2
     rm -f "$log"
@@ -297,8 +306,10 @@ matrix_engine() {
   mkdir -p "$BIN"
   if [ ! -f "$BIN/matrix-core" ] || [ -L "$BIN/matrix-core" ] || ! cmp -s "$out" "$BIN/matrix-core"; then
     changed=$((changed + 1))
-    rm -f "$BIN/matrix-core"
-    install -m 755 "$out" "$BIN/matrix-core"
+    local tmp="$BIN/matrix-core.new-$STAMP"
+    TMPFILES+=("$tmp")
+    install -m 755 "$out" "$tmp"
+    mv -f "$tmp" "$BIN/matrix-core"
     say "put $BIN/matrix-core"
   fi
   if [ "$(readlink "$BIN/matrix" 2> /dev/null)" != "$BIN/matrix-core" ]; then
@@ -321,7 +332,7 @@ comet_engine() {
   local unit_tpl=$here/comet/watch/linux/comet.service.in unit_dst=$HOME/.config/systemd/user/comet.service log
   say "comet: building its engine (cargo build --release)"
   if [ "$DRY" = 1 ]; then say "would build comet-core and run comet/watch/linux/install-engine.sh"; return 0; fi
-  log=$(mktemp)
+  log=$(mktemp); TMPFILES+=("$log")
   if ! (cd "$here/comet/core" && cargo build --release >"$log" 2>&1); then
     tail -n 10 "$log" >&2
     rm -f "$log"
@@ -338,7 +349,7 @@ comet_engine() {
       unit_same=0
     fi
   fi
-  if [ -f "$installed" ] && cmp -s "$build" "$installed" && [ "$unit_same" = 1 ] && systemctl --user is-active --quiet comet.service; then return 0; fi
+  if [ -f "$installed" ] && [ -x "$BIN/comet-core" ] && cmp -s "$build" "$installed" && [ "$unit_same" = 1 ] && systemctl --user is-active --quiet comet.service; then return 0; fi
   changed=$((changed + 1))
   if ! bash "$here/comet/watch/linux/install-engine.sh" 2>&1 | tail -n 3; then
     note "comet's engine install failed: run comet/watch/linux/install-engine.sh to see why"
@@ -432,7 +443,7 @@ checks() {
   if have herdr-app && [ -d "$H/mods/ram" ]; then
     for m in ram ram-menu ram-toast ram-notice ram-pane prefix text-bigger text-smaller comet comet-open comet-term matrix matrix-editor-chrome; do
       [ -d "$H/mods/$m" ] || continue
-      out=$(cd "$H" && (herdr-app check "mods/$m" 2>&1 || true) | grep -v -i -E 'checker submission|stranded script' | tail -n 1)
+      out=$(cd "$H" && (herdr-app check "mods/$m" 2>&1 || true) | (grep -v -i -E 'checker submission|stranded script' || true) | tail -n 1)
       case $out in *"check passed"*) ;; *) bad=$((bad + 1)); note "herdr-app check mods/$m: $out" ;; esac
     done
     if [ "$bad" = 0 ]; then

@@ -31,7 +31,8 @@ import threading
 import time
 
 BIN = os.path.expanduser("~/.local/bin/comet-core")
-REPO_ROOT = "/home/paracite/Projects/catalyst"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
 
 
 def save_clipboard(env=None):
@@ -138,7 +139,7 @@ def run_backend():
             fails.append(msg)
 
     try:
-        sock = f"/run/user/{os.getuid()}/comet-shell/in.{tid}.sock"
+        sock = os.path.join(RUNTIME_DIR, "comet-shell", f"in.{tid}.sock")
         for _ in range(40):
             if os.path.exists(sock):
                 break
@@ -668,6 +669,80 @@ def run_backend():
             f"prompt-stage staged 153 KiB UTF-8 in chunks with 0600 perms, removed cleanly, rejected bad path (ok={staged_ok}, mode={oct(staged_mode) if staged_mode else None}, rm={staged_removed}, trav_rc={trav_r.returncode})",
         )
 
+        # Post-refactor audit regressions:
+        # 1. --replace-stage 0 and invalid --expected-stage return BadArgs (non-zero)
+        rep0_r = subprocess.run(
+            [BIN, "block-pipe", "--terminal", tid, "--id", str(seq_id), "--cmd", "cat", "--replace-stage", "0"],
+            capture_output=True, text=True, timeout=5,
+        )
+        check(rep0_r.returncode != 0, f"block-pipe --replace-stage 0 rejected as BadArgs (rc={rep0_r.returncode})")
+        bad_exp_r = subprocess.run(
+            [BIN, "block-pipe", "--terminal", tid, "--id", str(seq_id), "--cmd", "cat", "--expected-stage", "notanint"],
+            capture_output=True, text=True, timeout=5,
+        )
+        check(bad_exp_r.returncode != 0, f"block-pipe --expected-stage notanint rejected as BadArgs (rc={bad_exp_r.returncode})")
+
+        # 2. Control characters (`\x04` Ctrl-D / `\x1b` / `\t`) in `comet-core complete` must never kill bash
+        subprocess.run([BIN, "complete", "--terminal", tid, "--text", "ls \x04\x1b[A\t--"], check=True, capture_output=True, timeout=3)
+        time.sleep(0.25)
+        b_ctrl_ok, _ = run_cmd("echo still_alive_after_ctrl_complete", 3.0)
+        ctrl_out = "\n".join("".join(s["text"] for s in l.get("spans", [])) for l in (b_ctrl_ok or {}).get("body", {}).get("lines", []))
+        check(
+            "still_alive_after_ctrl_complete" in ctrl_out,
+            f"control chars in complete prefix did not kill shell (out={ctrl_out!r})",
+        )
+
+        # 3. SIGKILLed TUI that entered alt_screen (`\x1b[?1049h`) must recover to mode='blocks' on CmdDone
+        b_alt_kill, st_alt_kill = run_cmd(
+            "python3 -c 'import os, signal, sys; sys.stdout.write(\"\\x1b[?1049h\"); sys.stdout.flush(); os.kill(os.getpid(), signal.SIGKILL)'",
+            4.0,
+        )
+        check(
+            st_alt_kill.get("mode") == "blocks" and st_alt_kill.get("alt_screen") is False,
+            f"SIGKILLed alt-screen TUI recovered cleanly to blocks mode (mode={st_alt_kill.get('mode')}, alt={st_alt_kill.get('alt_screen')})",
+        )
+
+        # 4. Non-UTF-8 filename in `comet-core files` must not abort search
+        nonutf8_dir = tempfile.mkdtemp(prefix="comet_reg_nonutf8_")
+        try:
+            open(os.path.join(nonutf8_dir.encode("utf-8"), b"aaa_\xff_bad.txt"), "wb").close()
+            open(os.path.join(nonutf8_dir, "zzz_utf8_survivor.txt"), "w").close()
+            fr = subprocess.run([BIN, "files", "--cwd", nonutf8_dir, "--query", "zzz_utf8_survivor"], capture_output=True, text=True, timeout=5)
+            f_ans = json.loads(fr.stdout) if fr.returncode == 0 and fr.stdout.strip() else {}
+            f_items = f_ans.get("items", [])
+            check(
+                any("zzz_utf8_survivor.txt" in it for it in f_items),
+                f"comet-core files survived non-UTF-8 filename (items={f_items!r})",
+            )
+        finally:
+            shutil.rmtree(nonutf8_dir, ignore_errors=True)
+
+        # 5. >1 MiB single-line output `block-snapshot` must write non-empty valid UTF-8 prefix (not 0 bytes)
+        b_big1, _ = run_cmd(
+            "python3 -c 'import sys, time\nfor _ in range(3):\n  sys.stdout.write(\"A\" * 450000)\n  sys.stdout.flush()\n  time.sleep(0.05)\nsys.stdout.write(\"\\n\")'",
+            5.0,
+        )
+        big1_id = b_big1["id"]
+        snap_r = subprocess.run([BIN, "block-snapshot", "--terminal", tid, "--id", str(big1_id)], capture_output=True, text=True, timeout=6)
+        snap_ans = json.loads(snap_r.stdout) if snap_r.returncode == 0 and snap_r.stdout.strip() else {}
+        snap_path = snap_ans.get("path", "")
+        snap_valid = False
+        if snap_path and os.path.exists(snap_path):
+            try:
+                raw_snap = open(snap_path, "rb").read()
+                raw_snap.decode("utf-8")
+                snap_valid = len(raw_snap) > 100000 and len(raw_snap) <= 1024 * 1024
+            except Exception:
+                snap_valid = False
+            try:
+                os.remove(snap_path)
+            except OSError:
+                pass
+        check(
+            snap_ans.get("kind") == "block_snapshot" and snap_ans.get("lines") == 1 and snap_ans.get("truncated") is True and snap_valid,
+            f"block-snapshot >1 MiB line 1 wrote valid UTF-8 prefix (ans={snap_ans}, valid={snap_valid})",
+        )
+
         run_cmd("clear")
         time.sleep(0.15)
         check(blocks().get("total_blocks") == 0, f"clear -> total_blocks={blocks().get('total_blocks')}")
@@ -683,9 +758,17 @@ def run_backend():
         if proc.poll() is None:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                proc.wait(timeout=2)
             except Exception:
-                pass
-        os.close(master)
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+        try:
+            os.close(master)
+        except OSError:
+            pass
         subprocess.run([BIN, "clear-blocks", "--terminal", tid], capture_output=True)
         restore_clipboard(saved_clip)
 
@@ -695,7 +778,7 @@ def run_visual(shots_dir, use_os_keys=False):
     os.makedirs(shots_dir, exist_ok=True)
     env = os.environ.copy()
     saved_clip = save_clipboard(env=env)
-    hypr_dirs = glob.glob(f"/run/user/{os.getuid()}/hypr/*")
+    hypr_dirs = glob.glob(os.path.join(RUNTIME_DIR, "hypr", "*"))
     if hypr_dirs:
         env["HYPRLAND_INSTANCE_SIGNATURE"] = os.path.basename(hypr_dirs[0])
 
@@ -1041,8 +1124,10 @@ def run_visual(shots_dir, use_os_keys=False):
             sp_new_tid = sp_info.get("terminal")
             if sp_new_tid:
                 tids_to_clear.append(sp_new_tid)
-            time.sleep(1.3)
-            run([BIN, "exec", "--terminal", sp_new_tid, "--text", f"cd '{sp_dir}'"], check=True)
+                time.sleep(1.3)
+                run([BIN, "exec", "--terminal", sp_new_tid, "--text", f"cd '{sp_dir}'"], check=True)
+            else:
+                check(False, f"space.new did not return a terminal id (info={sp_info})")
             sp_renamed = False
             got_sp_name = None
             for _ in range(10):
@@ -1925,6 +2010,14 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "createCategory": "Docker Ops", "cat": "yours", "quickAdd": True})
             time.sleep(0.35)
             shot("25c2_matrix_quick_add_and_categories.png")
+            # J-C1: Verify key event while Quick-Add InputState is mounted does not double-insert or error
+            matrix_ipc({"action": "key", "keystroke": "g"})
+            time.sleep(0.15)
+            st_qa = json.loads(run(["herdr-app", "status"]).stdout)
+            check(
+                st_qa.get("errors") == [],
+                f"J-C1 Quick-Add keystroke while InputState mounted succeeded with zero errors (errors={st_qa.get('errors')})",
+            )
             # Verify right-click category menu opens immediately via rootCx notify (no mouse-move lag!)
             matrix_ipc({"action": "ui", "quickAdd": False, "openCatMenu": "io"})
             time.sleep(0.25)
@@ -2416,7 +2509,7 @@ def run_visual(shots_dir, use_os_keys=False):
             send_key("escape")
             time.sleep(0.2)
 
-            # H18: Pressing ^b t (`ram.term`) while Matrix is open hides Matrix cleanly without stacking
+            # H18 + C-H8: Pressing ^b t (`ram.term`) while Matrix is open hides Matrix cleanly without stacking
             ipc_cmd({"op": "open-matrix-prompt"})
             time.sleep(0.9)
             run(["herdr-app", "do", "ram.term"], check=True)
@@ -2478,7 +2571,7 @@ def run_visual(shots_dir, use_os_keys=False):
         try:
             st_fin = json.loads(run(["herdr-app", "status"]).stdout)
             if "prefix" in st_fin.get("overlays", []):
-                run(["herdr-app", "do", "mod.open", "--name", "prefix"])
+                run(["herdr-app", "do", "prefix.cancel"])
                 time.sleep(0.2)
             run(["herdr-app", "do", "ram.stack"])
             time.sleep(0.2)
