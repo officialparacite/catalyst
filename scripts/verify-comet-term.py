@@ -1672,31 +1672,57 @@ def run_visual(shots_dir, use_os_keys=False):
                 os.remove(pg_dump)
             except OSError:
                 pass
-            # Scratch grep (node 6) sits at gx=22, gy=18, gw=16 -> dragging `cat` to gx=39, gy=18 (within 2 units of right edge 38) flushes right!
-            matrix_ipc({"action": "ui", "previewPaletteGhost": {"nodeType": "grep", "gx": 39, "gy": 18, "dumpTo": pg_dump}})
+            # Bitwig 4-mode DropIntent verification (commit-on-drop, ZERO live hover pushing!):
+            #   1) `module_edge` -> tall vertical glowing insertion bar along right side of node 6
+            matrix_ipc({"action": "ui", "zoom": 0.78, "centerNodeId": 6})
+            time.sleep(0.2)
+            matrix_ipc({"action": "ui", "previewPaletteGhost": {"nodeType": "grep", "targetNodeId": 6, "mode": "edge", "side": "right", "dumpTo": pg_dump}})
             time.sleep(0.35)
-            pg_info = json.loads(open(pg_dump, "r", encoding="utf-8").read()) if os.path.isfile(pg_dump) else {}
+            pg_edge = json.loads(open(pg_dump, "r", encoding="utf-8").read()) if os.path.isfile(pg_dump) else {}
             check(
-                pg_info.get("stageOff", {}).get("top") == 229
-                and pg_info.get("docked") is True
-                and pg_info.get("dockSide") == "right"
-                and pg_info.get("snapGx") == 38,
-                f"Zero 44px drift (top=229) & edge-to-edge flush right dock (state={pg_info})",
+                pg_edge.get("stageOff", {}).get("top") == 229
+                and pg_edge.get("intentKind") == "module_edge"
+                and pg_edge.get("docked") is True
+                and pg_edge.get("dockSide") == "right"
+                and pg_edge.get("livePushCount") == 0,
+                f"Bitwig Mode 2 (module_edge tall vertical bar, 0 live push, top=229): state={pg_edge}",
             )
-            shot("25a3_matrix_unified_ghost_flush_dock.png")
-            # Vertical bottom-edge flush snap check: dragging `grep` to gx=22, gy=29 (1 unit below node 6 bottom 28) snaps flush to gy=28!
+            shot("25a3_matrix_bitwig_edge_bar.png")
+
+            #   2) `single_port` -> compact port-sized bounding box right on grep's `arg:text` (Pattern) jack!
+            matrix_ipc({"action": "ui", "previewPaletteGhost": {"nodeType": "cat", "targetNodeId": 6, "mode": "port", "portId": "arg:text", "portSide": "in", "dumpTo": pg_dump}})
+            time.sleep(0.35)
+            pg_port = json.loads(open(pg_dump, "r", encoding="utf-8").read()) if os.path.isfile(pg_dump) else {}
+            check(
+                pg_port.get("intentKind") == "single_port" and pg_port.get("targetPort") == "arg:text" and pg_port.get("livePushCount") == 0,
+                f"Bitwig Mode 1 (single_port compact box on arg:text Pattern jack): state={pg_port}",
+            )
+            shot("25a4_matrix_bitwig_port_box.png")
+
+            #   3) `module_body` -> swap/replace bounding frame around stationary node 6!
+            matrix_ipc({"action": "ui", "previewPaletteGhost": {"nodeType": "cat", "targetNodeId": 6, "mode": "body", "dumpTo": pg_dump}})
+            time.sleep(0.35)
+            pg_body = json.loads(open(pg_dump, "r", encoding="utf-8").read()) if os.path.isfile(pg_dump) else {}
+            check(
+                pg_body.get("intentKind") == "module_body" and pg_body.get("targetNodeId") == 6 and pg_body.get("livePushCount") == 0,
+                f"Bitwig Mode 3 (module_body swap frame over node 6): state={pg_body}",
+            )
+            shot("25a5_matrix_bitwig_swap_frame.png")
+
+            #   4) `empty_canvas` -> full module-sized ghost card snapped flush below node 6 (gy=28), 0 live push!
             matrix_ipc({"action": "ui", "previewPaletteGhost": {"nodeType": "grep", "gx": 22, "gy": 29, "dumpTo": pg_dump}})
-            time.sleep(0.25)
+            time.sleep(0.3)
             pg_v = json.loads(open(pg_dump, "r", encoding="utf-8").read()) if os.path.isfile(pg_dump) else {}
             check(
-                pg_v.get("docked") is False and pg_v.get("vSnapped") is True and pg_v.get("snapGy") == 28,
-                f"4-side vertical flush snap aligned top edge to bottom of neighbor (state={pg_v})",
+                pg_v.get("intentKind") == "empty_canvas" and pg_v.get("vSnapped") is True and pg_v.get("snapGy") == 28 and pg_v.get("livePushCount") == 0,
+                f"Bitwig Mode 4 (empty_canvas ghost card with 4-side vertical flush snap, 0 push): state={pg_v}",
             )
+            shot("25a6_matrix_bitwig_empty_ghost.png")
             try:
                 os.remove(pg_dump)
             except OSError:
                 pass
-            matrix_ipc({"action": "ui", "previewPaletteGhost": {"clear": True}})
+            matrix_ipc({"action": "ui", "previewPaletteGhost": {"clear": True}, "fit": True})
             time.sleep(0.15)
 
             # Shot 25b: Wire-Hover centered symmetric port rings + Focus Spotlight + Live Peek!
