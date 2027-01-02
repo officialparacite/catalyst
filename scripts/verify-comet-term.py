@@ -1768,7 +1768,11 @@ def run_visual(shots_dir, use_os_keys=False):
             matrix_ipc({"action": "ui", "createCategory": "Docker Ops", "cat": "yours", "quickAdd": True})
             time.sleep(0.35)
             shot("25c2_matrix_quick_add_and_categories.png")
-            matrix_ipc({"action": "ui", "quickAdd": False, "deleteCategory": {"id": "docker-ops", "deleteNodes": False}})
+            # Verify right-click category menu opens immediately via rootCx notify (no mouse-move lag!)
+            matrix_ipc({"action": "ui", "quickAdd": False, "openCatMenu": "io"})
+            time.sleep(0.25)
+            shot("25c3_matrix_cat_lock_menu.png")
+            matrix_ipc({"action": "ui", "openCatMenu": False, "deleteCategory": {"id": "docker-ops", "deleteNodes": False}})
             time.sleep(0.2)
 
             # Shot 25d..25d3: Embedded Chromeless Neovim Floating Window + Tab Switch + Zero-Restart Fullscreen Toggle!
