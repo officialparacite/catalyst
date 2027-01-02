@@ -13,6 +13,7 @@ Safety guarantees:
   - Screenshots are written ONLY to `--shots-dir` (default `/tmp/comet-term-shots`), never the repo.
 """
 import argparse
+import base64
 import fcntl
 import glob
 import json
@@ -24,6 +25,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -32,8 +34,28 @@ BIN = os.path.expanduser("~/.local/bin/comet-core")
 REPO_ROOT = "/home/paracite/Projects/catalyst"
 
 
+def save_clipboard(env=None):
+    try:
+        r = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, timeout=2, env=env)
+        if r.returncode == 0:
+            return r.stdout
+    except Exception:
+        pass
+    return None
+
+
+def restore_clipboard(saved, env=None):
+    if saved is None:
+        return
+    try:
+        subprocess.run(["wl-copy"], input=saved, capture_output=True, timeout=2, env=env)
+    except Exception:
+        pass
+
+
 def run_backend():
     tid = f"verify-reg-{os.getpid()}"
+    saved_clip = save_clipboard()
 
     def blocks(after=0, wait=0):
         r = subprocess.run(
@@ -88,6 +110,7 @@ def run_backend():
     os.close(slave)
 
     stop = threading.Event()
+    alt_exit_count = [0]
 
     def pty_reader():
         while not stop.is_set():
@@ -96,6 +119,8 @@ def run_backend():
                     data = os.read(master, 16384)
                     if not data:
                         break
+                    if b"\x1b[?1049l" in data or b"\x1b[?1047l" in data or b"\x1b[?47l" in data:
+                        alt_exit_count[0] += 1
                     for _ in range(data.count(b"\x1b[6n")):
                         os.write(master, b"\x1b[10;1R")
                     if b"\x1b[?2004$p" in data:
@@ -135,6 +160,16 @@ def run_backend():
             items, comp, ms = complete(prefix)
             ok = items is not None and len(items) >= min_cnt and (expect_comp is None or comp == expect_comp)
             check(ok, f"complete({prefix!r}) -> {ms}ms count={len(items) if items is not None else None} completed={comp!r}")
+
+        # C15: multi-line prefix must ONLY complete the last line and NEVER execute earlier lines
+        blk_before_ml = blocks().get("total_blocks", 0)
+        ml_items, ml_comp, ml_ms = complete("echo DO_NOT_EXEC_ML\ncat RE")
+        time.sleep(0.2)
+        blk_after_ml = blocks().get("total_blocks", 0)
+        check(
+            ml_comp == "cat README.md " and blk_after_ml == blk_before_ml,
+            f"C15 multi-line complete did not execute line 1 ({ml_ms}ms, completed={ml_comp!r}, blocks={blk_before_ml}->{blk_after_ml})",
+        )
 
         print("\n=== BACKEND 2: CTRL+T FILES & CTRL+R HISTORY ===")
         rf = subprocess.run([BIN, "files", "--cwd", REPO_ROOT, "--query", "shell.rs", "--limit", "10"],
@@ -196,7 +231,6 @@ def run_backend():
             proc_cwd = os.readlink(f"/proc/{proc.pid}/cwd")
             check(got == want_cwd and proc_cwd == want_cwd, f"{cmd} -> cwd={got}, proc_cwd={proc_cwd}")
 
-        import tempfile, shutil
         space_root = tempfile.mkdtemp(prefix="comet_spaces_")
         try:
             space_dir = os.path.join(space_root, "Srivatsa + Tamilselvi Wedding HD")
@@ -293,6 +327,16 @@ def run_backend():
         check(not flickered, f"sleep 0.45 -> no false TUI flicker (flickered={flickered})")
         check(saw_running and tid not in rc_after, f"running-cmds -> saw_running={saw_running}, cleared_after={tid not in rc_after}")
 
+        # C16: fast alt-screen exit (<150ms) MUST forward `\x1b[?1049l` to stdout and return to blocks mode
+        alt_before = alt_exit_count[0]
+        subprocess.run([BIN, "prompt-mode", "--terminal", tid, "quiet"], capture_output=True)
+        b_alt, fr_alt = run_cmd("printf '\\033[?1049hquick\\033[?1049l'; echo after_fast_alt", wait_s=3.5)
+        alt_lines = "".join(s["text"] for l in (b_alt or {}).get("body", {}).get("lines", []) for s in l.get("spans", []))
+        check(
+            alt_exit_count[0] > alt_before and fr_alt.get("mode") == "blocks" and "after_fast_alt" in alt_lines,
+            f"C16 fast alt-screen exit forwarded \\x1b[?1049l] (exits={alt_before}->{alt_exit_count[0]}, mode={fr_alt.get('mode')}, out={alt_lines!r})",
+        )
+
         print("\n=== BACKEND 6: HUGE OUTPUT DISK SPOOLING & LIFECYCLE ===")
         b_big, _ = run_cmd("python3 -c 'print(\"HEAD_SPOOL_0001\"); [print(f\"row_{i:05d}_\" + \"x\"*40) for i in range(13000)]; print(\"TAIL_SPOOL_9999\")'", 10.0)
         sp_path = b_big.get("spool_path")
@@ -342,6 +386,24 @@ def run_backend():
         check(
             b_br.get("pipe_cmds") == ["grep -E 'HEAD_SPOOL|TAIL_SPOOL'", "head -n 1"] and br_txt == "HEAD_SPOOL_0001",
             f"block-pipe branched cleanly from stage 1/2 (cmds={b_br.get('pipe_cmds')}, out={br_txt!r})",
+        )
+        # C13/H20: atomic `--replace-stage 2` replaces stage 2 from stage 1 input, and stage-scoped snapshots don't collide
+        rep_r = subprocess.run([BIN, "block-pipe", "--terminal", tid, "--id", str(b_big["id"]), "--cmd", "tail -n 1", "--replace-stage", "2"], capture_output=True, text=True, timeout=8)
+        rep_ans = json.loads(rep_r.stdout) if rep_r.returncode == 0 and rep_r.stdout.strip() else {}
+        b_rep = next((x for x in blocks().get("blocks", []) if x["id"] == b_big["id"]), {})
+        rep_txt = "".join(s["text"] for l in b_rep.get("body", {}).get("lines", []) for s in l.get("spans", [])).strip()
+        check(
+            rep_ans.get("stage") == 2 and rep_ans.get("total") == 2 and rep_txt == "TAIL_SPOOL_9999",
+            f"C13 block-pipe --replace-stage 2 atomically replaced stage 2 (ans={rep_ans}, out={rep_txt!r})",
+        )
+        snap0 = json.loads(subprocess.run([BIN, "block-snapshot", "--terminal", tid, "--id", str(b_big["id"]), "--stage", "0"], check=True, capture_output=True, text=True, timeout=5).stdout)
+        snap2 = json.loads(subprocess.run([BIN, "block-snapshot", "--terminal", tid, "--id", str(b_big["id"]), "--stage", "2"], check=True, capture_output=True, text=True, timeout=5).stdout)
+        check(
+            snap0.get("path", "").endswith("-s0.txt")
+            and snap2.get("path", "").endswith("-s2.txt")
+            and snap0.get("path") != snap2.get("path")
+            and open(snap2["path"], "r").read().strip() == "TAIL_SPOOL_9999",
+            f"H20 stage-scoped block-snapshot wrote distinct -s0/-s2 files (s0={snap0.get('path')}, s2={snap2.get('path')})",
         )
         subprocess.run([BIN, "block-pipe-clear", "--terminal", tid, "--id", str(b_big["id"])], check=True, capture_output=True, timeout=4)
         b_drop = next((x for x in blocks().get("blocks", []) if x["id"] == b_big["id"]), {})
@@ -582,7 +644,6 @@ def run_backend():
             f"block-pipe-clear --expected-stage was a safe no-op on mismatched stage (stage={b_after_noop_clr.get('pipe_stage')}/{b_after_noop_clr.get('pipe_total')})",
         )
         # Verify chunked prompt-stage handles >128 KiB UTF-8 prompts cleanly and cleans up on --remove
-        import base64
         huge_prompt = ("echo 'hello 🌍'\n" * 9000)  # ~153 KiB UTF-8 (> Linux 128 KiB MAX_ARG_STRLEN)
         huge_b64 = base64.urlsafe_b64encode(huge_prompt.encode("utf-8")).decode("ascii").rstrip("=")
         staged_path = None
@@ -626,12 +687,14 @@ def run_backend():
                 pass
         os.close(master)
         subprocess.run([BIN, "clear-blocks", "--terminal", tid], capture_output=True)
+        restore_clipboard(saved_clip)
 
 
 def run_visual(shots_dir, use_os_keys=False):
-    import base64
+    pid = os.getpid()
     os.makedirs(shots_dir, exist_ok=True)
     env = os.environ.copy()
+    saved_clip = save_clipboard(env=env)
     hypr_dirs = glob.glob(f"/run/user/{os.getuid()}/hypr/*")
     if hypr_dirs:
         env["HYPRLAND_INSTANCE_SIGNATURE"] = os.path.basename(hypr_dirs[0])
@@ -838,6 +901,42 @@ def run_visual(shots_dir, use_os_keys=False):
         send_key("ctrl-c")
         time.sleep(0.2)
 
+        # C14: vi Normal `^` and `d^` must work cleanly (isSpace exported)
+        send_text("   echo caret_ok")
+        time.sleep(0.15)
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("^")
+        time.sleep(0.1)
+        send_text("d0")
+        time.sleep(0.15)
+        send_text("yy")
+        time.sleep(0.2)
+        caret_clip = run(["wl-paste", "-n"]).stdout
+        send_text("i")
+        time.sleep(0.1)
+        send_key("ctrl-c")
+        time.sleep(0.15)
+        send_text("   echo dcaret_ok")
+        time.sleep(0.15)
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("0")
+        time.sleep(0.1)
+        send_text("d^")
+        time.sleep(0.15)
+        send_text("yy")
+        time.sleep(0.2)
+        dcaret_clip = run(["wl-paste", "-n"]).stdout
+        check(
+            caret_clip == "echo caret_ok" and dcaret_clip == "echo dcaret_ok",
+            f"C14 vi Normal `^` and `d^` worked without ReferenceError (caret={caret_clip!r}, dcaret={dcaret_clip!r})",
+        )
+        send_text("i")
+        time.sleep(0.1)
+        send_key("ctrl-c")
+        time.sleep(0.2)
+
         print("\n=== VISUAL 7: ^b t CLASSIC TOGGLE & RESTORE ===")
         if use_os_keys:
             send_key("ctrl-b")
@@ -923,7 +1022,6 @@ def run_visual(shots_dir, use_os_keys=False):
             shot("11d_tab2_unsplit_modern.png")
 
         print("\n=== VISUAL 10: NEW SPACE AUTO-NAMING & SPACES IN TAB COMPLETION ===")
-        import tempfile, shutil
         sp_tmp_root = tempfile.mkdtemp(prefix="comet_vis_sp_")
         sp_dir = os.path.join(sp_tmp_root, "Srivatsa + Tamilselvi Wedding HD")
         os.makedirs(sp_dir)
@@ -995,6 +1093,29 @@ def run_visual(shots_dir, use_os_keys=False):
         send_key("enter")
         time.sleep(0.6)
         shot("13_multiline_ran.png")
+
+        # C15: Tab completion on line 2 of a multi-line prompt completes line 2 without executing line 1
+        blks_pre_tab = json.loads(run([BIN, "blocks", "--terminal", tid1]).stdout or "{}").get("total_blocks", 0)
+        send_text("echo keep_line_one")
+        send_key("shift-enter")
+        send_text("cat RE")
+        time.sleep(0.15)
+        send_key("tab")
+        time.sleep(0.6)
+        send_key("escape")
+        time.sleep(0.15)
+        send_text("yy")
+        time.sleep(0.2)
+        ml_tab_line2 = run(["wl-paste", "-n"]).stdout
+        blks_post_tab = json.loads(run([BIN, "blocks", "--terminal", tid1]).stdout or "{}").get("total_blocks", 0)
+        check(
+            ml_tab_line2 == "cat README.md " and blks_post_tab == blks_pre_tab,
+            f"C15 multi-line Tab completed line 2 without executing line 1 (line2={ml_tab_line2!r}, blocks={blks_pre_tab}->{blks_post_tab})",
+        )
+        send_text("i")
+        time.sleep(0.1)
+        send_key("ctrl-c")
+        time.sleep(0.15)
 
         # Verify Edit Prompt in $EDITOR (`Esc` -> `v` opens auto-closing editor tab and loads edits back)
         send_text("echo from_prompt")
@@ -1519,13 +1640,12 @@ def run_visual(shots_dir, use_os_keys=False):
         shot("21c_ctrlb_h_back_to_files.png")
 
         # 12c. Drop paths: refuses control characters, quotes spaces/globs, & focuses modern term
-        import base64 as _b64
-        bad_drop = _b64.urlsafe_b64encode(
+        bad_drop = base64.urlsafe_b64encode(
             json.dumps({"op": "drop", "paths": ["/tmp/evil\nrm -rf /", "/tmp/esc\x1b[31m.txt", "/tmp/nul\x00x"]}).encode()
         ).decode().rstrip("=")
         run(["herdr-app", "do", f"comet-term.ipc:{bad_drop}"], check=True)
         time.sleep(0.3)
-        drop_payload = _b64.urlsafe_b64encode(
+        drop_payload = base64.urlsafe_b64encode(
             json.dumps({"op": "drop", "paths": ["/tmp/alpha.txt", "/tmp/my file (1)*.txt", "/tmp/bad\rpath"]}).encode()
         ).decode().rstrip("=")
         run(["herdr-app", "do", f"comet-term.ipc:{drop_payload}"], check=True)
@@ -1587,7 +1707,7 @@ def run_visual(shots_dir, use_os_keys=False):
 
         # 13. Matrix modular visual canvas (Start/Out bookends, full-width ANSI-clean output + Wrap/Copy,
         #     pinned scrollable Wire Monitor, centered port ring, cat path suggestions + Herdr Files drop, Run hint bar!)
-        mx_log = "/tmp/mx_vis_verify.jsonl"
+        mx_log = f"/tmp/mx_vis_verify_{pid}.jsonl"
         with open(mx_log, "w") as _mf:
             _mf.write(
                 '{"id":1,"lvl":"ERROR","msg":"drwxr-xr-x - paracite 31 Dec 05:22 Desktop_Full_Name_Visible_🔥🚀"}\n'
@@ -1636,7 +1756,7 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.3)
             matrix_ipc({"action": "cmd", "payload": {"op": "drop_node_on_canvas", "node_type": "grep", "gx": 22, "gy": 18}, "fit": True})
             time.sleep(0.35)
-            cam_dump = "/tmp/mx_cam_verify.json"
+            cam_dump = f"/tmp/mx_cam_verify_{pid}.json"
             matrix_ipc({"action": "select", "node_ids": [], "wire_ids": []})
             matrix_ipc({"action": "ui", "inspectorWidth": 380, "dumpCameraTo": cam_dump})
             time.sleep(0.2)
@@ -1667,7 +1787,7 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.2)
 
             # Shot 25a3: Unified WYSIWYG Mods Browser drag ghost + flush docking preview + zero 44px chrome drift check!
-            pg_dump = "/tmp/mx_pghost_verify.json"
+            pg_dump = f"/tmp/mx_pghost_verify_{pid}.json"
             try:
                 os.remove(pg_dump)
             except OSError:
@@ -1738,11 +1858,21 @@ def run_visual(shots_dir, use_os_keys=False):
             shot("25b2_matrix_pinned_wire_monitor.png")
 
             # Shot 25b3: Resize pinned monitor into a big window + live Search filter + scrollbar verification!
-            pw_dump = "/tmp/mx_pwire_verify.json"
+            pw_dump = f"/tmp/mx_pwire_verify_{pid}.json"
             try:
                 os.remove(pw_dump)
             except OSError:
                 pass
+            # C8/H12: Ctrl+F with a pinned wire monitor focuses search without TypeError
+            matrix_ipc({"action": "key", "keystroke": "ctrl-f"})
+            time.sleep(0.25)
+            matrix_ipc({"action": "ui", "pinWireOpts": {"wireId": 2, "dumpTo": pw_dump}})
+            time.sleep(0.2)
+            pw_cf = json.loads(open(pw_dump, "r", encoding="utf-8").read()) if os.path.isfile(pw_dump) else {}
+            check(
+                pw_cf.get("searchFocused") is True,
+                f"C8/H12 Ctrl+F focused pinned wire search without TypeError (state={pw_cf})",
+            )
             matrix_ipc({"action": "ui", "pinWireOpts": {"wireId": 2, "w": 680, "h": 340, "query": "oom", "filterMode": True, "wrap": False, "dumpTo": pw_dump}})
             time.sleep(0.35)
             pw_state = {}
@@ -1810,7 +1940,7 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.15)
 
             # Shot 25c5: Editable IN working directory (IN.cwd) + scoped `(cd ... && ...)` Bash (Phase B)
-            st_dump = "/tmp/mx_state_verify.json"
+            st_dump = f"/tmp/mx_state_verify_{pid}.json"
             try:
                 os.remove(st_dump)
             except OSError:
@@ -1820,7 +1950,7 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.35)
             in_st1 = json.loads(open(st_dump, "r", encoding="utf-8").read()) if os.path.isfile(st_dump) else {}
             check(
-                in_st1.get("cwd") == "/tmp" and in_st1.get("bash", "").startswith("(cd /tmp && "),
+                in_st1.get("cwd") == "/tmp" and in_st1.get("bash", "").startswith("(cd /tmp || exit 1; "),
                 f"Editable IN.cwd scoped Bash to /tmp cleanly (state={in_st1})",
             )
             shot("25c5_matrix_editable_in_cwd.png")
@@ -1835,7 +1965,7 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.15)
 
             # Shot 25d..25d3: Embedded Chromeless Neovim Floating Window + 2 Simultaneous Editors + Tab Switch + Fullscreen!
-            nv_dump = "/tmp/mx_nvim_verify.json"
+            nv_dump = f"/tmp/mx_nvim_verify_{pid}.json"
             try:
                 os.remove(nv_dump)
             except OSError:
@@ -1960,7 +2090,7 @@ def run_visual(shots_dir, use_os_keys=False):
             shot("25d5_matrix_nvim_tab_hidden.png")
             check(
                 len(st_other_tab.get("overlays", [])) == 0 and len(st_other_tab.get("errors", [])) == 0,
-                f"Switching to another Herdr tab hid Neovim overlay cleanly with zero errors (overlays={st_other_tab.get('overlays')}, errors={st_other_tab.get('errors')})",
+                f"Switching to another Herdr tab hid Neovim overlay cleanly with zero toasts/errors (overlays={st_other_tab.get('overlays')}, errors={st_other_tab.get('errors')})",
             )
             run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
             time.sleep(0.75)
@@ -1975,6 +2105,19 @@ def run_visual(shots_dir, use_os_keys=False):
                 and bool(nv_restored.get("overlayId"))
                 and len(st_back_tab.get("overlays", [])) >= 1,
                 f"Returning to Matrix tab restored exact same live Neovim tid & dirty state (overlays={st_back_tab.get('overlays')}, state={nv_restored})",
+            )
+
+            # 4.3b H19: fast tab-switch (<150ms) away and back must keep Neovim alive and visible with zero errors!
+            run(["herdr-app", "do", "tab.select", "--id", t2], check=True)
+            time.sleep(0.12)
+            run(["herdr-app", "do", "tab.select", "--id", t1], check=True)
+            time.sleep(0.55)
+            matrix_ipc({"action": "nvim_editor", "op": "status", "dumpTo": nv_dump})
+            time.sleep(0.2)
+            nv_fast = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            check(
+                nv_fast.get("open") is True and nv_fast.get("hiddenByTab") is False and nv_fast.get("tid") == nv1.get("tid") and bool(nv_fast.get("overlayId")),
+                f"H19 fast tab-switch (<150ms) kept Neovim alive and visible (state={nv_fast})",
             )
 
             # 4.4 Clicking Close (`x`) while dirty opens inline Unsaved Changes confirmation bar (does NOT silently save or drop!)
@@ -1996,6 +2139,31 @@ def run_visual(shots_dir, use_os_keys=False):
                 nv4.get("open") is False and marker not in disk_after_discard,
                 f"Discard & Close exited cleanly without writing unsaved changes to disk (state={nv4}, marker_on_disk={marker in disk_after_discard})",
             )
+
+            # 4.6 C10: Saving a brand-new node (`:w`) and immediately clicking Close MUST NOT rm -rf the saved node!
+            matrix_ipc({"action": "nvim_editor", "op": "open", "newNode": True, "tab": "bash", "dumpTo": nv_dump})
+            time.sleep(1.1)
+            nv_new = json.loads(open(nv_dump, "r", encoding="utf-8").read()) if os.path.isfile(nv_dump) else {}
+            new_dir = nv_new.get("dir")
+            new_slug = nv_new.get("nodeType")
+            if nv_new.get("open") and new_dir:
+                matrix_ipc({"action": "nvim_editor", "op": "send_keys", "keys": "<Esc>Go# c10_saved_ok<Esc>:w<CR>", "dumpTo": nv_dump})
+                # Immediately close within ~150ms (inside old 360ms poll window!)
+                time.sleep(0.15)
+                matrix_ipc({"action": "nvim_editor", "op": "close", "dumpTo": nv_dump})
+                time.sleep(0.55)
+                survived = bool(new_dir and os.path.isfile(os.path.join(new_dir, "run.sh")))
+                check(
+                    survived,
+                    f"C10 saving a new node with :w and closing fast preserved {new_dir} (survived={survived})",
+                )
+                if new_slug:
+                    matrix_ipc({"action": "cmd", "payload": {"op": "delete_custom_node", "node_type": new_slug}})
+                    time.sleep(0.2)
+                if new_dir and os.path.isdir(new_dir):
+                    shutil.rmtree(new_dir, ignore_errors=True)
+            else:
+                check(False, f"C10 failed to open new node editor (state={nv_new})")
             try:
                 os.remove(nv_dump)
             except OSError:
@@ -2044,7 +2212,7 @@ def run_visual(shots_dir, use_os_keys=False):
             )
 
             # Shot 25j: Phase D — Interactive Floating-PTY Run (`effect="interactive"` pauses for input & resumes!)
-            pty_proj = "/tmp/mx_vis_pty_proj"
+            pty_proj = f"/tmp/mx_vis_pty_proj_{pid}"
             pty_node_dir = os.path.join(pty_proj, ".matrix", "nodes", "ask-name")
             os.makedirs(pty_node_dir, exist_ok=True)
             with open(os.path.join(pty_node_dir, "node.kdl"), "w", encoding="utf-8") as _kf:
@@ -2057,7 +2225,7 @@ def run_visual(shots_dir, use_os_keys=False):
                 )
             with open(os.path.join(pty_node_dir, "run.sh"), "w", encoding="utf-8") as _rf:
                 _rf.write('read -r -p "Name: " _n\nprintf "HELLO_%s\\n" "$_n"\n')
-            pty_dump = "/tmp/mx_runpty_verify.json"
+            pty_dump = f"/tmp/mx_runpty_verify_{pid}.json"
             try:
                 os.remove(pty_dump)
             except OSError:
@@ -2114,8 +2282,9 @@ def run_visual(shots_dir, use_os_keys=False):
                         os.remove(_tf)
                     except OSError:
                         pass
-            leaked_pty = glob.glob("/tmp/mx_pty_*")
-            check(len(leaked_pty) == 0, f"Zero leaked /tmp/mx_pty_* files (found={leaked_pty})")
+            rt_pty_dir = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "matrix-pty")
+            leaked_pty = glob.glob("/tmp/mx_pty_*") + glob.glob(os.path.join(rt_pty_dir, "mx_pty_*"))
+            check(len(leaked_pty) == 0, f"Zero leaked mx_pty_* files (found={leaked_pty})")
 
             # Shot 25e: Inline typing inside `cat` card showing live Path Suggestions dropdown + Herdr Files drop test!
             matrix_ipc({"action": "ui", "zoom": 0.95, "inlineEdit": {"nodeId": 1, "field": "paths"}})
@@ -2190,7 +2359,7 @@ def run_visual(shots_dir, use_os_keys=False):
             send_key("ctrl-c")
             time.sleep(0.2)
 
-            # Shot 28c & 28d: Container Matrix -> locked Container #N node + H/L Pipe Stage push & reload!
+            # Shot 28c & 28d: Container Matrix -> locked Container #N node + multi-stage H/L push & atomic re-edit (C13)!
             ipc_cmd({"op": "open-matrix-block"})
             time.sleep(1.0)
             # Container node=1, OUT=2, wire=1. Splice grep ("ERROR") onto wire 1 -> node 3!
@@ -2211,9 +2380,54 @@ def run_visual(shots_dir, use_os_keys=False):
                     last_blk.get("pipe_stage") == 1 and last_blk.get("pipe_total") == 1 and last_blk.get("total_lines") == 13,
                     f"Container Matrix pushed H/L pipe stage 1/1 onto container (stage={last_blk.get('pipe_stage')}/{last_blk.get('pipe_total')}, lines={last_blk.get('total_lines')})",
                 )
-            # Exit block mode back to prompt before prompt-selection test!
+                # C13: Re-edit stage 1 atomically (`ERROR` -> `retry`, 2 lines), push stage 2 (`cat`),
+                # then push stage 3 via Container Matrix (`grep rpc_retry`, 1 line) to verify stage>=2 JSON keys (`ans.stage`/`ans.total`)!
+                ipc_cmd({"op": "open-matrix-block"})
+                time.sleep(1.0)
+                matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "text", "value": "retry"}, "fit": True})
+                time.sleep(0.35)
+                matrix_ipc({"action": "done", "run": False})
+                time.sleep(0.95)
+                b_out2 = run(["comet-core", "blocks", "--terminal", mx_tid]).stdout
+                b_frame2 = json.loads(b_out2) if b_out2.strip() else {}
+                last_blk2 = (b_frame2.get("blocks") or [{}])[-1]
+                check(
+                    last_blk2.get("pipe_stage") == 1 and last_blk2.get("pipe_total") == 1 and last_blk2.get("total_lines") == 2,
+                    f"C13 Container Matrix re-edited stage 1 atomically (stage={last_blk2.get('pipe_stage')}/{last_blk2.get('pipe_total')}, lines={last_blk2.get('total_lines')})",
+                )
+                run([BIN, "block-pipe", "--terminal", mx_tid, "--id", str(last_blk2["id"]), "--cmd", "cat"], check=True)
+                time.sleep(0.45)
+                ipc_cmd({"op": "open-matrix-block"})
+                time.sleep(1.0)
+                matrix_ipc({"action": "cmd", "payload": {"op": "insert_node_on_wire", "node_type": "grep", "wire_id": 1, "gx": 22, "gy": 4}})
+                time.sleep(0.3)
+                matrix_ipc({"action": "cmd", "payload": {"op": "set_field", "node_id": 3, "field": "text", "value": "rpc_retry"}, "fit": True})
+                time.sleep(0.35)
+                matrix_ipc({"action": "done", "run": False})
+                time.sleep(0.95)
+                b_out3 = run(["comet-core", "blocks", "--terminal", mx_tid]).stdout
+                b_frame3 = json.loads(b_out3) if b_out3.strip() else {}
+                last_blk3 = (b_frame3.get("blocks") or [{}])[-1]
+                check(
+                    last_blk3.get("pipe_stage") == 3 and last_blk3.get("pipe_total") == 3 and last_blk3.get("total_lines") == 1,
+                    f"C13 Container Matrix pushed stage 3/3 cleanly (stage={last_blk3.get('pipe_stage')}/{last_blk3.get('pipe_total')}, lines={last_blk3.get('total_lines')})",
+                )
+            # Exit block mode back to prompt before H18 & prompt-selection tests!
             send_key("escape")
             time.sleep(0.2)
+
+            # H18: Pressing ^b t (`ram.term`) while Matrix is open hides Matrix cleanly without stacking
+            ipc_cmd({"op": "open-matrix-prompt"})
+            time.sleep(0.9)
+            run(["herdr-app", "do", "ram.term"], check=True)
+            time.sleep(0.55)
+            st_h18 = json.loads(run(["herdr-app", "status"]).stdout)
+            run(["herdr-app", "do", "ram.term"], check=True)
+            time.sleep(0.55)
+            check(
+                st_h18.get("errors") == [],
+                f"H18 ram.term (^b t) while Matrix open toggled cleanly with zero errors (errors={st_h18.get('errors')})",
+            )
 
             # Verify comet-term prompt selection highlight + copy + backspace deletion!
             send_text("echo hello_world_select")
@@ -2247,6 +2461,7 @@ def run_visual(shots_dir, use_os_keys=False):
             time.sleep(0.15)
         finally:
             try:
+                matrix_ipc({"action": "nvim_editor", "op": "close_all"})
                 matrix_ipc({"action": "done", "run": False})
             except Exception:
                 pass
@@ -2280,6 +2495,7 @@ def run_visual(shots_dir, use_os_keys=False):
             run(["herdr-app", "do", "agent.focus", "--terminal", orig_agent])
         elif orig_tab:
             run(["herdr-app", "do", "tab.select", "--id", orig_tab])
+        restore_clipboard(saved_clip, env=env)
         print(f"Restored focus to agent={orig_agent or orig_tab}")
 
 

@@ -44,12 +44,17 @@ if [ "$(id -u)" = 0 ]; then
   exit 1
 fi
 
-notes=() changed=0
+notes=() changed=0 failed=0
 say() { printf 'catalyst: %s\n' "$*"; }
 note() { notes+=("$*"); }
 # run CMD...: do it, or under --dry-run only say it.
 run() { if [ "$DRY" = 1 ]; then say "would run: $*"; else "$@"; fi; }
 have() { command -v "$1" > /dev/null 2>&1; }
+
+cleanup_stage() {
+  rm -rf "$H/.stage-catalyst-$STAMP" 2> /dev/null || true
+}
+trap cleanup_stage EXIT
 
 export PATH="$BIN:$HOME/.cargo/bin:$PATH"
 
@@ -158,7 +163,7 @@ same_dir() { diff -rq -x gpui-kit.d.ts -x herdr.d.ts -x jsconfig.json "$1" "$2" 
 put_dir() {
   local src=$1 dst=$2 rel g
   [ -d "$src" ] || { note "missing in this repo: ${src#"$here"/}"; return 0; }
-  if [ -d "$dst" ] && same_dir "$src" "$dst"; then return 0; fi
+  if [ -d "$dst" ] && [ ! -L "$dst" ] && same_dir "$src" "$dst"; then return 0; fi
   changed=$((changed + 1))
   if [ "$DRY" = 1 ]; then say "would put ${src#"$here"/} at $dst"; return 0; fi
   local stage=$H/.stage-catalyst-$STAMP
@@ -196,14 +201,24 @@ put_file() {
 # ---------------------------------------------------------------- rift
 
 rift() {
-  local out=$here/rift/target/release/rift
+  local out=$here/rift/target/release/rift log
   if ! have cargo; then note "no cargo: rift wasn't built (Rift's panel says so until it is)"; return 0; fi
   say "rift: building (cargo build --release)"
   if [ "$DRY" = 1 ]; then say "would build rift and copy it to $BIN/rift"; return 0; fi
-  (cd "$here/rift" && cargo build --release --locked 2>&1 | tail -n 2) || true
-  [ -x "$out" ] || { note "rift didn't build: run (cd rift && cargo build --release) to see why"; return 0; }
+  log=$(mktemp)
+  if ! (cd "$here/rift" && cargo build --release --locked >"$log" 2>&1); then
+    tail -n 10 "$log" >&2
+    rm -f "$log"
+    note "rift didn't build: run (cd rift && cargo build --release) to see why"
+    failed=$((failed + 1))
+    return 0
+  fi
+  tail -n 2 "$log"
+  rm -f "$log"
+  [ -x "$out" ] || { note "rift binary missing after build: $out"; failed=$((failed + 1)); return 0; }
   mkdir -p "$BIN"
   if [ -f "$BIN/rift" ] && [ ! -L "$BIN/rift" ] && cmp -s "$out" "$BIN/rift"; then return 0; fi
+  changed=$((changed + 1))
   rm -f "$BIN/rift"
   install -m 755 "$out" "$BIN/rift"
   say "put $BIN/rift ($("$BIN/rift" --version 2> /dev/null | head -n 1))"
@@ -264,19 +279,30 @@ matrix_mods() {
 }
 
 matrix_engine() {
-  local out=$here/matrix/core/target/release/matrix-core
+  local out=$here/matrix/core/target/release/matrix-core log
   if ! have cargo; then note "no cargo: matrix-core wasn't built"; return 0; fi
   say "matrix: building its engine (cargo build --release)"
   if [ "$DRY" = 1 ]; then say "would build matrix-core and copy it to $BIN/matrix-core"; return 0; fi
-  (cd "$here/matrix/core" && cargo build --release 2>&1 | tail -n 2) || true
-  [ -x "$out" ] || { note "matrix-core didn't build: run (cd matrix/core && cargo build --release) to see why"; return 0; }
+  log=$(mktemp)
+  if ! (cd "$here/matrix/core" && cargo build --release >"$log" 2>&1); then
+    tail -n 10 "$log" >&2
+    rm -f "$log"
+    note "matrix-core didn't build: run (cd matrix/core && cargo build --release) to see why"
+    failed=$((failed + 1))
+    return 0
+  fi
+  tail -n 2 "$log"
+  rm -f "$log"
+  [ -x "$out" ] || { note "matrix-core binary missing after build: $out"; failed=$((failed + 1)); return 0; }
   mkdir -p "$BIN"
   if [ ! -f "$BIN/matrix-core" ] || [ -L "$BIN/matrix-core" ] || ! cmp -s "$out" "$BIN/matrix-core"; then
+    changed=$((changed + 1))
     rm -f "$BIN/matrix-core"
     install -m 755 "$out" "$BIN/matrix-core"
     say "put $BIN/matrix-core"
   fi
   if [ "$(readlink "$BIN/matrix" 2> /dev/null)" != "$BIN/matrix-core" ]; then
+    changed=$((changed + 1))
     ln -sfn "$BIN/matrix-core" "$BIN/matrix"
   fi
 }
@@ -292,12 +318,32 @@ comet_engine() {
     return 0
   }
   local build=$here/comet/core/target/release/comet-core installed=$HOME/.local/libexec/comet/comet-core
+  local unit_tpl=$here/comet/watch/linux/comet.service.in unit_dst=$HOME/.config/systemd/user/comet.service log
   say "comet: building its engine (cargo build --release)"
   if [ "$DRY" = 1 ]; then say "would build comet-core and run comet/watch/linux/install-engine.sh"; return 0; fi
-  (cd "$here/comet/core" && cargo build --release 2>&1 | tail -n 2) || true
-  [ -x "$build" ] || { note "comet-core didn't build: run (cd comet/core && cargo build --release) to see why"; return 0; }
-  if [ -f "$installed" ] && cmp -s "$build" "$installed" && systemctl --user is-active --quiet comet.service; then return 0; fi
-  bash "$here/comet/watch/linux/install-engine.sh" 2>&1 | tail -n 3 || note "comet's engine install failed: run comet/watch/linux/install-engine.sh to see why"
+  log=$(mktemp)
+  if ! (cd "$here/comet/core" && cargo build --release >"$log" 2>&1); then
+    tail -n 10 "$log" >&2
+    rm -f "$log"
+    note "comet-core didn't build: run (cd comet/core && cargo build --release) to see why"
+    failed=$((failed + 1))
+    return 0
+  fi
+  tail -n 2 "$log"
+  rm -f "$log"
+  [ -x "$build" ] || { note "comet-core binary missing after build: $build"; failed=$((failed + 1)); return 0; }
+  local unit_same=1
+  if [ -f "$unit_tpl" ]; then
+    if [ ! -f "$unit_dst" ] || ! cmp -s "$unit_tpl" "$unit_dst"; then
+      unit_same=0
+    fi
+  fi
+  if [ -f "$installed" ] && cmp -s "$build" "$installed" && [ "$unit_same" = 1 ] && systemctl --user is-active --quiet comet.service; then return 0; fi
+  changed=$((changed + 1))
+  if ! bash "$here/comet/watch/linux/install-engine.sh" 2>&1 | tail -n 3; then
+    note "comet's engine install failed: run comet/watch/linux/install-engine.sh to see why"
+    failed=$((failed + 1))
+  fi
 }
 
 # The watcher's root side is one reviewed paste you run yourself
@@ -384,19 +430,23 @@ checks() {
   [ "$DRY" = 0 ] || return 0
   local m bad=0 out
   if have herdr-app && [ -d "$H/mods/ram" ]; then
-    for m in ram ram-menu ram-toast ram-notice ram-pane prefix comet comet-open comet-term matrix matrix-editor-chrome; do
+    for m in ram ram-menu ram-toast ram-notice ram-pane prefix text-bigger text-smaller comet comet-open comet-term matrix matrix-editor-chrome; do
       [ -d "$H/mods/$m" ] || continue
-      out=$(cd "$H" && herdr-app check "mods/$m" 2>&1 | grep -v -i -E 'checker submission|stranded script' | tail -n 1)
+      out=$(cd "$H" && (herdr-app check "mods/$m" 2>&1 || true) | grep -v -i -E 'checker submission|stranded script' | tail -n 1)
       case $out in *"check passed"*) ;; *) bad=$((bad + 1)); note "herdr-app check mods/$m: $out" ;; esac
     done
-    if [ "$bad" = 0 ]; then say "Herdr's check passes for every mod"; fi
+    if [ "$bad" = 0 ]; then
+      say "Herdr's check passes for every mod"
+    else
+      failed=$((failed + bad))
+    fi
   fi
   if [ "$ENGINE" = 1 ] && [ -x "$BIN/comet-core" ]; then
     out=$("$BIN/comet-core" doctor 2> /dev/null | tr ',' '\n' | grep -c '"ok":false' || true)
     if [ "$out" = 0 ]; then say "comet-core doctor: every check passes"; else say "comet-core doctor: $out checks don't pass yet (run comet-core doctor; the watcher's are among them until its root step is done)"; fi
   fi
   if [ -x "$BIN/matrix-core" ]; then
-    if "$BIN/matrix-core" doctor > /dev/null 2>&1; then say "matrix-core doctor: ok"; else note "matrix-core doctor failed (ensure shfmt v3 is installed)"; fi
+    if "$BIN/matrix-core" doctor > /dev/null 2>&1; then say "matrix-core doctor: ok"; else note "matrix-core doctor failed (ensure shfmt v3 is installed)"; failed=$((failed + 1)); fi
   fi
 }
 
@@ -425,4 +475,7 @@ fi
 if [ ${#notes[@]} -gt 0 ]; then
   say "left for you:"
   for n in "${notes[@]}"; do printf '  - %s\n' "$n"; done
+fi
+if [ "$failed" -gt 0 ]; then
+  exit 1
 fi
